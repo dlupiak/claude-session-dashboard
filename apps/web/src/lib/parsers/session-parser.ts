@@ -22,6 +22,24 @@ const AGENT_DISPATCH_TOOL_NAMES = new Set(['Task', 'Agent'])
 const HEAD_LINES = 15
 const TAIL_LINES = 15
 
+/** Model id Claude Code writes for locally generated (non-API) assistant messages */
+const SYNTHETIC_MODEL = '<synthetic>'
+
+/**
+ * Interactive iff the `entrypoint` field (2.1.x+) is not an SDK one (`sdk-*`).
+ * Legacy files without `entrypoint`: non-interactive iff a queue-operation line exists.
+ */
+function detectInteractive(lines: string[]): boolean {
+  let hasQueueOperation = false
+  for (const line of lines) {
+    const raw = safeParse(line)
+    if (!raw) continue
+    if (typeof raw.entrypoint === 'string') return !raw.entrypoint.startsWith('sdk-')
+    if ((raw as { type: string }).type === 'queue-operation') hasQueueOperation = true
+  }
+  return !hasQueueOperation
+}
+
 /**
  * Parse a session summary by reading only the first and last N lines.
  * This keeps memory usage minimal even for 500MB+ files.
@@ -46,15 +64,7 @@ export async function parseSummary(
 
   if (allLines.length === 0) return null
 
-  // Detect non-interactive (task/subagent) sessions by checking for queue-operation type
-  let isInteractive = true
-  for (const line of allLines) {
-    const raw = safeParse(line)
-    if (raw && (raw as { type: string }).type === 'queue-operation') {
-      isInteractive = false
-      break
-    }
-  }
+  const isInteractive = detectInteractive(allLines)
 
   let startedAt: string | null = null
   let lastActiveAt: string | null = null
@@ -85,7 +95,8 @@ export async function parseSummary(
     if (msg.type === 'user') userMessageCount++
     if (msg.type === 'assistant') {
       assistantMessageCount++
-      if (msg.message?.model && !model) model = msg.message.model
+      const msgModel = msg.message?.model
+      if (msgModel && msgModel !== SYNTHETIC_MODEL && !model) model = msgModel
       const content = msg.message?.content
       if (Array.isArray(content)) {
         for (const block of content) {
@@ -136,16 +147,10 @@ export async function parseDetail(
   projectPath: string,
   projectName: string,
 ): Promise<SessionDetail> {
-  // Detect non-interactive sessions by checking head lines for queue-operation
-  const headForDetect = await readHeadLines(filePath, HEAD_LINES)
-  let isInteractive = true
-  for (const line of headForDetect) {
-    const raw = safeParse(line)
-    if (raw && (raw as { type: string }).type === 'queue-operation') {
-      isInteractive = false
-      break
-    }
-  }
+  const isInteractive = detectInteractive([
+    ...(await readHeadLines(filePath, HEAD_LINES)),
+    ...(await readTailLines(filePath, TAIL_LINES)),
+  ])
 
   const turns: Turn[] = []
   const toolFrequency: Record<string, number> = {}
@@ -154,6 +159,7 @@ export async function parseDetail(
   const skills: SkillInvocation[] = []
   const tasks: TaskItem[] = []
   const modelsSet = new Set<string>()
+  let contextModelName = 'unknown'
   let branch: string | null = null
   const totalTokens: TokenUsage = {
     inputTokens: 0,
@@ -339,7 +345,8 @@ export async function parseDetail(
         }
       }
 
-      if (msg.message.model) modelsSet.add(msg.message.model)
+      const isSynthetic = msg.message.model === SYNTHETIC_MODEL
+      if (msg.message.model && !isSynthetic) modelsSet.add(msg.message.model)
 
       if (msg.message.usage) {
         const u = msg.message.usage
@@ -362,7 +369,7 @@ export async function parseDetail(
           totalTokens.cacheCreationInputTokens += tokens.cacheCreationInputTokens
 
           // Track per-model token usage
-          if (msg.message.model) {
+          if (msg.message.model && !isSynthetic) {
             const modelId = msg.message.model
             const existing = tokensByModel[modelId] ?? {
               inputTokens: 0,
@@ -384,7 +391,9 @@ export async function parseDetail(
           tokens.cacheReadInputTokens +
           tokens.cacheCreationInputTokens
         const lastSnapshot = contextSnapshots[contextSnapshots.length - 1]
-        if (!lastSnapshot || lastSnapshot.contextSize !== contextSize) {
+        if (msg.message.model && !isSynthetic) contextModelName = msg.message.model
+        // Synthetic (local error) messages carry zero usage — not a real context size
+        if (!isSynthetic && (!lastSnapshot || lastSnapshot.contextSize !== contextSize)) {
           contextSnapshots.push({
             turnIndex: assistantTurnIndex,
             timestamp: msg.timestamp ?? '',
@@ -586,10 +595,9 @@ export async function parseDetail(
   }
 
   // Build context window data
-  const modelName = modelsSet.size > 0 ? Array.from(modelsSet)[0] : 'unknown'
   const contextWindow = buildContextWindowData(
     contextSnapshots,
-    modelName,
+    contextModelName,
   )
 
   return {
@@ -731,7 +739,7 @@ async function parseSubagentDetail(
       if (requestId) seenRequestIds.add(requestId)
 
       // Extract model (use the first one found, which is the actual model)
-      if (msg.message.model && !model) {
+      if (msg.message.model && msg.message.model !== SYNTHETIC_MODEL && !model) {
         model = msg.message.model
       }
 
@@ -775,8 +783,24 @@ async function parseSubagentDetail(
 
 // --- Context window helpers ---
 
-function getContextLimit(_modelName: string): number {
-  return 200_000
+const DEFAULT_CONTEXT_LIMIT = 200_000
+const LARGE_CONTEXT_LIMIT = 1_000_000
+
+/**
+ * Context window by model id. Claude 4.6+ (and every 5.x, fable, mythos) = 1M;
+ * Haiku 4.5 and older = 200k. `[1m]` suffix forces 1M. Unknown ids = 200k.
+ */
+function getContextLimit(modelName: string): number {
+  if (/\[1m\]$/i.test(modelName)) return LARGE_CONTEXT_LIMIT
+  const id = modelName.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '')
+  const m = id.match(/^claude-([a-z]+)(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?:-|$)/)
+  if (!m) return DEFAULT_CONTEXT_LIMIT
+  const [, family, majorStr, minorStr] = m
+  if (family === 'fable' || family === 'mythos') return LARGE_CONTEXT_LIMIT
+  if (!majorStr) return DEFAULT_CONTEXT_LIMIT
+  const major = Number(majorStr)
+  const minor = Number(minorStr ?? 0)
+  return major >= 5 || (major === 4 && minor >= 6) ? LARGE_CONTEXT_LIMIT : DEFAULT_CONTEXT_LIMIT
 }
 
 function buildContextWindowData(
@@ -785,7 +809,10 @@ function buildContextWindowData(
 ): ContextWindowData | null {
   if (snapshots.length === 0) return null
 
-  const contextLimit = getContextLimit(modelName)
+  const maxObserved = snapshots.reduce((max, s) => Math.max(max, s.contextSize), 0)
+  const lookedUpLimit = getContextLimit(modelName)
+  // Observed usage beyond the looked-up limit proves the larger window
+  const contextLimit = maxObserved > lookedUpLimit ? LARGE_CONTEXT_LIMIT : lookedUpLimit
   const autocompactBuffer = Math.round(contextLimit * 0.165)
   const systemOverhead = snapshots[0].contextSize
   const currentContextSize = snapshots[snapshots.length - 1].contextSize

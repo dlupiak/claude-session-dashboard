@@ -216,6 +216,8 @@ export interface RawJsonlMessage {
   cwd?: string
   gitBranch?: string
   version?: string
+  /** 2.1.x+: how the session was started (`cli`, `claude-desktop`, `sdk-ts`, ...) */
+  entrypoint?: string
   message?: {
     model?: string
     role?: string

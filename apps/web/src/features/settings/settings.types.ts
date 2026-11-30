@@ -53,7 +53,66 @@ export interface SubscriptionTier {
 
 // --- Constants ---
 
+// USD per MTok (cacheWrite = 5m TTL), verified against
+// https://platform.claude.com/docs/en/about-claude/pricing on 2026-11-30.
+// Newest first within each family — cost fallback relies on this order.
 export const DEFAULT_PRICING: ModelPricing[] = [
+  {
+    modelId: 'claude-fable-5-2',
+    displayName: 'Claude Fable 5.2',
+    inputPerMTok: 8.0,
+    outputPerMTok: 40.0,
+    cacheReadPerMTok: 0.2,
+    cacheWritePerMTok: 10.0,
+  },
+  {
+    modelId: 'claude-fable-5-1',
+    displayName: 'Claude Fable 5.1',
+    inputPerMTok: 10.0,
+    outputPerMTok: 50.0,
+    cacheReadPerMTok: 0.25,
+    cacheWritePerMTok: 12.5,
+  },
+  {
+    modelId: 'claude-fable-5',
+    displayName: 'Claude Fable 5',
+    inputPerMTok: 10.0,
+    outputPerMTok: 50.0,
+    cacheReadPerMTok: 1.0,
+    cacheWritePerMTok: 12.5,
+  },
+  {
+    modelId: 'claude-opus-5-5',
+    displayName: 'Claude Opus 5.5',
+    inputPerMTok: 4.0,
+    outputPerMTok: 20.0,
+    cacheReadPerMTok: 0.2,
+    cacheWritePerMTok: 5.0,
+  },
+  {
+    modelId: 'claude-opus-5',
+    displayName: 'Claude Opus 5',
+    inputPerMTok: 5.0,
+    outputPerMTok: 25.0,
+    cacheReadPerMTok: 0.5,
+    cacheWritePerMTok: 6.25,
+  },
+  {
+    modelId: 'claude-opus-4-8',
+    displayName: 'Claude Opus 4.8',
+    inputPerMTok: 5.0,
+    outputPerMTok: 25.0,
+    cacheReadPerMTok: 0.5,
+    cacheWritePerMTok: 6.25,
+  },
+  {
+    modelId: 'claude-opus-4-7',
+    displayName: 'Claude Opus 4.7',
+    inputPerMTok: 5.0,
+    outputPerMTok: 25.0,
+    cacheReadPerMTok: 0.5,
+    cacheWritePerMTok: 6.25,
+  },
   {
     modelId: 'claude-opus-4-6',
     displayName: 'Claude Opus 4.6',
@@ -87,6 +146,30 @@ export const DEFAULT_PRICING: ModelPricing[] = [
     cacheWritePerMTok: 18.75,
   },
   {
+    modelId: 'claude-sonnet-5-5',
+    displayName: 'Claude Sonnet 5.5',
+    inputPerMTok: 2.0,
+    outputPerMTok: 10.0,
+    cacheReadPerMTok: 0.1,
+    cacheWritePerMTok: 2.5,
+  },
+  {
+    modelId: 'claude-sonnet-5',
+    displayName: 'Claude Sonnet 5',
+    inputPerMTok: 2.0,
+    outputPerMTok: 10.0,
+    cacheReadPerMTok: 0.2,
+    cacheWritePerMTok: 2.5,
+  },
+  {
+    modelId: 'claude-sonnet-4-6',
+    displayName: 'Claude Sonnet 4.6',
+    inputPerMTok: 3.0,
+    outputPerMTok: 15.0,
+    cacheReadPerMTok: 0.3,
+    cacheWritePerMTok: 3.75,
+  },
+  {
     modelId: 'claude-sonnet-4-5',
     displayName: 'Claude Sonnet 4.5',
     inputPerMTok: 3.0,
@@ -101,6 +184,16 @@ export const DEFAULT_PRICING: ModelPricing[] = [
     outputPerMTok: 15.0,
     cacheReadPerMTok: 0.3,
     cacheWritePerMTok: 3.75,
+  },
+  {
+    // ponytail: priced at the <=100k-prompt tier; prompts >100k bill 0.50/2.50/0.05/0.625
+    // but we only have per-model aggregates, so long-prompt Haiku 5.5 requests are underestimated.
+    modelId: 'claude-haiku-5-5',
+    displayName: 'Claude Haiku 5.5',
+    inputPerMTok: 0.1,
+    outputPerMTok: 0.5,
+    cacheReadPerMTok: 0.01,
+    cacheWritePerMTok: 0.125,
   },
   {
     modelId: 'claude-haiku-4-5',
@@ -147,7 +240,10 @@ export const DEFAULT_SETTINGS: Settings = {
 
 // --- Helpers ---
 
-/** Strip date suffix from model IDs: claude-sonnet-4-20250514 -> claude-sonnet-4 */
+/**
+ * Strip bracketed and date suffixes from model IDs:
+ * claude-sonnet-4-20250514 -> claude-sonnet-4, claude-opus-4-6[1m] -> claude-opus-4-6
+ */
 export function normalizeModelId(raw: string): string {
-  return raw.replace(/-\d{8}$/, '')
+  return raw.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '')
 }
