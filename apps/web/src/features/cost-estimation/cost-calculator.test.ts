@@ -140,6 +140,65 @@ describe('calculateSessionCost', () => {
     expect(result.byModel['claude-opus-5-5'].displayName).toBe('Claude Opus 5.5')
   })
 
+  describe('1h cache writes (2x base input)', () => {
+    const pricing = getMergedPricing(DEFAULT_SETTINGS)
+    const opus = (cacheCreationInputTokens: number, cacheCreation1hInputTokens?: number) => ({
+      'claude-opus-5-5': {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens,
+        ...(cacheCreation1hInputTokens !== undefined ? { cacheCreation1hInputTokens } : {}),
+      },
+    })
+
+    it('prices 1M 1h-cache tokens on claude-opus-5-5 at $8', () => {
+      expect(calculateSessionCost(opus(1_000_000, 1_000_000), pricing).byCategory.cacheWrite).toBeCloseTo(8, 10)
+    })
+
+    it('prices 1M 5m-cache tokens on claude-opus-5-5 at $5', () => {
+      expect(calculateSessionCost(opus(1_000_000, 0), pricing).byCategory.cacheWrite).toBeCloseTo(5, 10)
+    })
+
+    it('prices a mixed 5m/1h split', () => {
+      // 0.5M * $5 + 0.5M * $8
+      const result = calculateSessionCost(opus(1_000_000, 500_000), pricing)
+      expect(result.byCategory.cacheWrite).toBeCloseTo(6.5, 10)
+      expect(result.totalUSD).toBeCloseTo(6.5, 10)
+    })
+
+    it('treats legacy usage without the 1h field as 5m', () => {
+      expect(calculateSessionCost(opus(1_000_000), pricing).byCategory.cacheWrite).toBeCloseTo(5, 10)
+    })
+
+    it('derives the 1h rate from overridden input price', () => {
+      const overridden = getMergedPricing({
+        ...DEFAULT_SETTINGS,
+        pricingOverrides: {
+          'claude-opus-5-5': { inputPerMTok: 10, outputPerMTok: 50, cacheReadPerMTok: 1, cacheWritePerMTok: 12.5 },
+        },
+      })
+      expect(calculateSessionCost(opus(1_000_000, 1_000_000), overridden).byCategory.cacheWrite).toBeCloseTo(20, 10)
+    })
+
+    it('accumulates the 1h field when merging raw IDs into one model', () => {
+      const result = calculateSessionCost(
+        {
+          ...opus(1_000, 400),
+          'claude-opus-5-5-20261101': {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadInputTokens: 0,
+            cacheCreationInputTokens: 1_000,
+            cacheCreation1hInputTokens: 300,
+          },
+        },
+        pricing,
+      )
+      expect(result.byModel['claude-opus-5-5'].tokens.cacheCreation1hInputTokens).toBe(700)
+    })
+  })
+
   it('normalizes model IDs with date suffixes', () => {
     const tokensByModel: Record<string, TokenUsage> = {
       'claude-sonnet-4-20250514': {

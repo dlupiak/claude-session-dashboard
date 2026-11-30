@@ -56,6 +56,8 @@ export interface TokenUsage {
   outputTokens: number
   cacheReadInputTokens: number
   cacheCreationInputTokens: number
+  /** Subset of cacheCreationInputTokens written with 1h TTL (billed at 2x base input). Absent = 0. */
+  cacheCreation1hInputTokens?: number
 }
 
 export interface AgentInvocation {
@@ -156,6 +158,8 @@ export const ModelUsageSchema = z.record(
     outputTokens: z.number(),
     cacheReadInputTokens: z.number(),
     cacheCreationInputTokens: z.number(),
+    /** Subset of cacheCreationInputTokens written with 1h TTL (dashboard-derived; absent in Claude Code's file) */
+    cacheCreation1hInputTokens: z.number().optional(),
     webSearchRequests: z.number().optional(),
     costUSD: z.number().optional(),
   }),
@@ -237,6 +241,7 @@ export interface RawJsonlMessage {
       output_tokens?: number
       cache_read_input_tokens?: number
       cache_creation_input_tokens?: number
+      cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
     }
     stop_reason?: string
   }
@@ -254,6 +259,7 @@ export interface RawJsonlMessage {
           output_tokens?: number
           cache_read_input_tokens?: number
           cache_creation_input_tokens?: number
+          cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
         }
       }
     }

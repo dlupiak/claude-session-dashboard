@@ -219,44 +219,19 @@ export async function parseDetail(
 
       const usage = msg.data?.message?.message?.usage
       if (usage && isNewProgressRequest) {
-        const existing = agentProgressTokens.get(parentId) ?? {
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        }
-        existing.inputTokens += usage.input_tokens ?? 0
-        existing.outputTokens += usage.output_tokens ?? 0
-        existing.cacheReadInputTokens += usage.cache_read_input_tokens ?? 0
-        existing.cacheCreationInputTokens += usage.cache_creation_input_tokens ?? 0
+        const tokens = toTokenUsage(usage)
+        const existing = agentProgressTokens.get(parentId) ?? createEmptyTokenUsage()
+        addTokens(existing, tokens)
         agentProgressTokens.set(parentId, existing)
 
         // Also add to session-level totals for accurate cost estimation
-        const tokens = {
-          inputTokens: usage.input_tokens ?? 0,
-          outputTokens: usage.output_tokens ?? 0,
-          cacheReadInputTokens: usage.cache_read_input_tokens ?? 0,
-          cacheCreationInputTokens: usage.cache_creation_input_tokens ?? 0,
-        }
-
-        totalTokens.inputTokens += tokens.inputTokens
-        totalTokens.outputTokens += tokens.outputTokens
-        totalTokens.cacheReadInputTokens += tokens.cacheReadInputTokens
-        totalTokens.cacheCreationInputTokens += tokens.cacheCreationInputTokens
+        addTokens(totalTokens, tokens)
 
         // Add to per-model tracking using model from progress message
         const modelId = msg.data?.message?.message?.model ?? 'unknown'
         if (modelId !== 'unknown') {
-          const modelExisting = tokensByModel[modelId] ?? {
-            inputTokens: 0,
-            outputTokens: 0,
-            cacheReadInputTokens: 0,
-            cacheCreationInputTokens: 0,
-          }
-          modelExisting.inputTokens += tokens.inputTokens
-          modelExisting.outputTokens += tokens.outputTokens
-          modelExisting.cacheReadInputTokens += tokens.cacheReadInputTokens
-          modelExisting.cacheCreationInputTokens += tokens.cacheCreationInputTokens
+          const modelExisting = tokensByModel[modelId] ?? createEmptyTokenUsage()
+          addTokens(modelExisting, tokens)
           tokensByModel[modelId] = modelExisting
         }
       }
@@ -349,13 +324,7 @@ export async function parseDetail(
       if (msg.message.model && !isSynthetic) modelsSet.add(msg.message.model)
 
       if (msg.message.usage) {
-        const u = msg.message.usage
-        const tokens: TokenUsage = {
-          inputTokens: u.input_tokens ?? 0,
-          outputTokens: u.output_tokens ?? 0,
-          cacheReadInputTokens: u.cache_read_input_tokens ?? 0,
-          cacheCreationInputTokens: u.cache_creation_input_tokens ?? 0,
-        }
+        const tokens = toTokenUsage(msg.message.usage)
 
         // Deduplicate by requestId — same API call can appear in multiple JSONL lines
         const requestId = msg.requestId
@@ -363,24 +332,13 @@ export async function parseDetail(
         if (requestId) seenRequestIds.add(requestId)
 
         if (isNewRequest) {
-          totalTokens.inputTokens += tokens.inputTokens
-          totalTokens.outputTokens += tokens.outputTokens
-          totalTokens.cacheReadInputTokens += tokens.cacheReadInputTokens
-          totalTokens.cacheCreationInputTokens += tokens.cacheCreationInputTokens
+          addTokens(totalTokens, tokens)
 
           // Track per-model token usage
           if (msg.message.model && !isSynthetic) {
             const modelId = msg.message.model
-            const existing = tokensByModel[modelId] ?? {
-              inputTokens: 0,
-              outputTokens: 0,
-              cacheReadInputTokens: 0,
-              cacheCreationInputTokens: 0,
-            }
-            existing.inputTokens += tokens.inputTokens
-            existing.outputTokens += tokens.outputTokens
-            existing.cacheReadInputTokens += tokens.cacheReadInputTokens
-            existing.cacheCreationInputTokens += tokens.cacheCreationInputTokens
+            const existing = tokensByModel[modelId] ?? createEmptyTokenUsage()
+            addTokens(existing, tokens)
             tokensByModel[modelId] = existing
           }
         }
@@ -745,11 +703,7 @@ async function parseSubagentDetail(
 
       // Accumulate tokens across all requests (cumulative total for the subagent)
       if (isNewRequest && msg.message.usage) {
-        const u = msg.message.usage
-        tokens.inputTokens += u.input_tokens ?? 0
-        tokens.outputTokens += u.output_tokens ?? 0
-        tokens.cacheReadInputTokens += u.cache_read_input_tokens ?? 0
-        tokens.cacheCreationInputTokens += u.cache_creation_input_tokens ?? 0
+        addTokens(tokens, toTokenUsage(msg.message.usage))
       }
 
       // Extract tool calls and skills from content blocks
@@ -844,11 +798,30 @@ function createEmptyTokenUsage(): TokenUsage {
   }
 }
 
+type RawUsage = NonNullable<NonNullable<RawJsonlMessage['message']>['usage']>
+
+/** Convert raw API usage to TokenUsage; the 1h field is only set when non-zero. */
+function toTokenUsage(u: RawUsage): TokenUsage {
+  const tokens: TokenUsage = {
+    inputTokens: u.input_tokens ?? 0,
+    outputTokens: u.output_tokens ?? 0,
+    cacheReadInputTokens: u.cache_read_input_tokens ?? 0,
+    cacheCreationInputTokens: u.cache_creation_input_tokens ?? 0,
+  }
+  const oneHour = u.cache_creation?.ephemeral_1h_input_tokens ?? 0
+  if (oneHour) tokens.cacheCreation1hInputTokens = oneHour
+  return tokens
+}
+
 function addTokens(target: TokenUsage, source: TokenUsage): void {
   target.inputTokens += source.inputTokens
   target.outputTokens += source.outputTokens
   target.cacheReadInputTokens += source.cacheReadInputTokens
   target.cacheCreationInputTokens += source.cacheCreationInputTokens
+  if (source.cacheCreation1hInputTokens) {
+    target.cacheCreation1hInputTokens =
+      (target.cacheCreation1hInputTokens ?? 0) + source.cacheCreation1hInputTokens
+  }
 }
 
 function subtractTokens(target: TokenUsage, source: TokenUsage): void {
@@ -856,6 +829,10 @@ function subtractTokens(target: TokenUsage, source: TokenUsage): void {
   target.outputTokens -= source.outputTokens
   target.cacheReadInputTokens -= source.cacheReadInputTokens
   target.cacheCreationInputTokens -= source.cacheCreationInputTokens
+  if (source.cacheCreation1hInputTokens) {
+    target.cacheCreation1hInputTokens =
+      (target.cacheCreation1hInputTokens ?? 0) - source.cacheCreation1hInputTokens
+  }
 }
 
 /**

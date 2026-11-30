@@ -74,8 +74,11 @@ export function calculateSessionCost(
     const outputCost = (tokens.outputTokens / 1_000_000) * pricing.outputPerMTok
     const cacheReadCost =
       (tokens.cacheReadInputTokens / 1_000_000) * pricing.cacheReadPerMTok
+    // 1h-TTL cache writes bill at 2x base input; the rest at the 5m write rate
+    const cacheWrite1h = tokens.cacheCreation1hInputTokens ?? 0
     const cacheWriteCost =
-      (tokens.cacheCreationInputTokens / 1_000_000) * pricing.cacheWritePerMTok
+      ((tokens.cacheCreationInputTokens - cacheWrite1h) / 1_000_000) * pricing.cacheWritePerMTok +
+      (cacheWrite1h / 1_000_000) * 2 * pricing.inputPerMTok
     const totalCost = inputCost + outputCost + cacheReadCost + cacheWriteCost
 
     // If the same normalized model appears under different raw IDs, accumulate
@@ -90,6 +93,10 @@ export function calculateSessionCost(
       existing.tokens.outputTokens += tokens.outputTokens
       existing.tokens.cacheReadInputTokens += tokens.cacheReadInputTokens
       existing.tokens.cacheCreationInputTokens += tokens.cacheCreationInputTokens
+      if (cacheWrite1h) {
+        existing.tokens.cacheCreation1hInputTokens =
+          (existing.tokens.cacheCreation1hInputTokens ?? 0) + cacheWrite1h
+      }
     } else {
       byModel[normalized] = {
         modelId: normalized,

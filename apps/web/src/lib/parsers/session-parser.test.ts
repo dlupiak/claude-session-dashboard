@@ -1305,6 +1305,42 @@ describe('current Claude Code format compatibility', () => {
     })
   })
 
+  describe('1h cache writes', () => {
+    function withCacheCreation(n: number, cacheCreation?: object): object {
+      const line = assistantLine('claude-opus-5-5', 5000, n) as { message: { usage: object } }
+      line.message.usage = {
+        input_tokens: 10,
+        cache_creation_input_tokens: 1000,
+        cache_read_input_tokens: 4000,
+        output_tokens: 50,
+        ...(cacheCreation ? { cache_creation: cacheCreation } : {}),
+      }
+      return line
+    }
+
+    it('parses cache_creation.ephemeral_1h_input_tokens into totals and tokensByModel', async () => {
+      const result = await detail(
+        writeSession([
+          userLine({ entrypoint: 'cli' }),
+          withCacheCreation(1, { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }),
+          withCacheCreation(2, { ephemeral_5m_input_tokens: 400, ephemeral_1h_input_tokens: 600 }),
+        ]),
+      )
+      expect(result.totalTokens.cacheCreationInputTokens).toBe(2000)
+      expect(result.totalTokens.cacheCreation1hInputTokens).toBe(1600)
+      expect(result.tokensByModel['claude-opus-5-5'].cacheCreation1hInputTokens).toBe(1600)
+    })
+
+    it('leaves the 1h field unset for legacy lines without cache_creation', async () => {
+      const result = await detail(
+        writeSession([userLine({ entrypoint: 'cli' }), withCacheCreation(1)]),
+      )
+      expect(result.totalTokens.cacheCreationInputTokens).toBe(1000)
+      expect(result.totalTokens.cacheCreation1hInputTokens ?? 0).toBe(0)
+      expect(result.tokensByModel['claude-opus-5-5'].cacheCreation1hInputTokens ?? 0).toBe(0)
+    })
+  })
+
   describe('context window limit', () => {
     async function contextFor(lines: object[]) {
       return (await detail(writeSession([userLine({ entrypoint: 'cli' }), ...lines])))

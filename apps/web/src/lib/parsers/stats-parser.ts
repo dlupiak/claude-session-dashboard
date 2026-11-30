@@ -236,6 +236,7 @@ async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
   const modelUsage: Record<string, {
     inputTokens: number; outputTokens: number
     cacheReadInputTokens: number; cacheCreationInputTokens: number
+    cacheCreation1hInputTokens?: number
   }> = {}
   for (const [model, usage] of Object.entries(stats.modelUsage)) {
     modelUsage[model] = { ...usage }
@@ -279,6 +280,10 @@ async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
         existing.outputTokens += usage.outputTokens
         existing.cacheReadInputTokens += usage.cacheReadInputTokens
         existing.cacheCreationInputTokens += usage.cacheCreationInputTokens
+        if (usage.cacheCreation1hInputTokens) {
+          existing.cacheCreation1hInputTokens =
+            (existing.cacheCreation1hInputTokens ?? 0) + usage.cacheCreation1hInputTokens
+        }
         modelUsage[model] = existing
       }
 
@@ -393,6 +398,7 @@ export function mergeStatsCaches(caches: StatsCache[]): StatsCache | null {
   const modelUsage: Record<string, {
     inputTokens: number; outputTokens: number
     cacheReadInputTokens: number; cacheCreationInputTokens: number
+    cacheCreation1hInputTokens?: number
     webSearchRequests?: number; costUSD?: number
   }> = {}
   for (const cache of caches) {
@@ -405,6 +411,10 @@ export function mergeStatsCaches(caches: StatsCache[]): StatsCache | null {
       existing.outputTokens += usage.outputTokens
       existing.cacheReadInputTokens += usage.cacheReadInputTokens
       existing.cacheCreationInputTokens += usage.cacheCreationInputTokens
+      if (usage.cacheCreation1hInputTokens) {
+        existing.cacheCreation1hInputTokens =
+          (existing.cacheCreation1hInputTokens ?? 0) + usage.cacheCreation1hInputTokens
+      }
       if (usage.webSearchRequests !== undefined) {
         existing.webSearchRequests = (existing.webSearchRequests ?? 0) + usage.webSearchRequests
       }
@@ -495,6 +505,7 @@ async function computeStatsFromSessions(): Promise<StatsCache | null> {
     const modelUsage: Record<string, {
       inputTokens: number; outputTokens: number
       cacheReadInputTokens: number; cacheCreationInputTokens: number
+      cacheCreation1hInputTokens?: number
     }> = {}
     const hourCounts: Record<string, number> = {}
     let totalMessages = 0
@@ -532,6 +543,10 @@ async function computeStatsFromSessions(): Promise<StatsCache | null> {
           existing.outputTokens += usage.outputTokens
           existing.cacheReadInputTokens += usage.cacheReadInputTokens
           existing.cacheCreationInputTokens += usage.cacheCreationInputTokens
+          if (usage.cacheCreation1hInputTokens) {
+            existing.cacheCreation1hInputTokens =
+              (existing.cacheCreation1hInputTokens ?? 0) + usage.cacheCreation1hInputTokens
+          }
           modelUsage[model] = existing
         }
       } else {
