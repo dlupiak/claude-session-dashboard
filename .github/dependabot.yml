@@ -12,11 +12,6 @@ updates:
         update-types: ["version-update:semver-major"]
     groups:
       # Group minor and patch updates together
-      production-dependencies:
-        dependency-type: "production"
-        update-types:
-          - "minor"
-          - "patch"
       development-dependencies:
         dependency-type: "development"
         update-types:

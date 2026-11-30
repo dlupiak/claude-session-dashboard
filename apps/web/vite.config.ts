@@ -11,6 +11,11 @@ export default defineConfig({
       ignored: ['**/routeTree.gen.ts'],
     },
   },
+  // Bundle every runtime dependency into dist/server so the published npm
+  // package is self-contained (no dependency on transitive TanStack/h3 versions). See #236.
+  ssr: {
+    noExternal: true,
+  },
   plugins: [
     tsConfigPaths(),
     tanstackStart(),

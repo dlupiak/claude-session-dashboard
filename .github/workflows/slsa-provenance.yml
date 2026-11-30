@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
           cache: "npm"
@@ -38,9 +38,6 @@ jobs:
 
       - name: Build
         run: npm run build
-
-      - name: Prune dev dependencies
-        run: npm prune --production
 
       - name: Extract version from tag
         id: version
@@ -55,7 +52,6 @@ jobs:
           tar -czf "${ARTIFACT}" \
             bin/ \
             dist/ \
-            node_modules/ \
             package.json \
             LICENSE
           echo "name=${ARTIFACT}" >> "$GITHUB_OUTPUT"
