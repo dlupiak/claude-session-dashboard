@@ -853,6 +853,47 @@ describe('apiCalls and dailyModelUsage', () => {
     ])
   })
 
+  it('does not mutate the cached stats or grow totals across merge-cache expiry', async () => {
+    const { promises: fsMock } = await import('node:fs')
+    const { readDiskCache } = await import('@/lib/cache/disk-cache')
+    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
+    const { parseDetail } = await import('@/lib/parsers/session-parser')
+    const parseStats = await freshParseStats()
+    const now = new Date().toISOString()
+
+    const original = makeStatsCache({
+      lastComputedDate: '2024-01-01T00:00:00.000Z',
+      modelUsage: {
+        'file-only-model': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      },
+    })
+    const snapshot = structuredClone(original)
+
+    vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
+    vi.mocked(readDiskCache).mockReturnValue(original)
+    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([session('s1', now)])
+    vi.mocked(parseDetail).mockResolvedValue(
+      detail('s1', { 'recent-only-model': recentUsage, 'file-only-model': recentUsage }),
+    )
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const first = structuredClone(await parseStats())
+      vi.setSystemTime(Date.now() + 61_000) // expire the 60s merge cache
+      const second = await parseStats()
+
+      expect(scanAllSessionsWithPaths).toHaveBeenCalledTimes(2) // really re-merged
+      expect(second!.modelUsage['recent-only-model']).toEqual(first!.modelUsage['recent-only-model'])
+      expect(second!.modelUsage['recent-only-model'].apiCalls).toBe(3)
+      expect(second!.modelUsage['recent-only-model'].inputTokens).toBe(10)
+      expect(second!.modelUsage['file-only-model'].apiCalls).toBeUndefined()
+      expect(second!.modelUsage['file-only-model'].inputTokens).toBe(110)
+      expect(original).toEqual(snapshot)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('builds per-type dailyModelUsage when computing from sessions', async () => {
     const { promises: fsMock } = await import('node:fs')
     const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
