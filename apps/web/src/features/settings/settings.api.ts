@@ -43,7 +43,7 @@ export const getSettings = createServerFn({ method: 'GET' }).handler(
 )
 
 export const saveSettings = createServerFn({ method: 'POST' })
-  .inputValidator((input: Settings) => {
+  .validator((input: Settings) => {
     const result = SettingsSchema.parse(input)
     return result
   })
@@ -77,6 +77,7 @@ export const saveSettings = createServerFn({ method: 'POST' })
       }
       throw new Error(
         `Failed to save settings: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        { cause: error },
       )
     }
   })

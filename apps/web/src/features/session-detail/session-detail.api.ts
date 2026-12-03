@@ -4,7 +4,7 @@ import { parseDetail } from '@/lib/parsers/session-parser'
 import { findSessionFile } from './find-session-file'
 
 export const getSessionDetail = createServerFn({ method: 'GET' })
-  .inputValidator((input: { sessionId: string; projectPath: string }) => input)
+  .validator((input: { sessionId: string; projectPath: string }) => input)
   .handler(async ({ data }) => {
     const filePath = await findSessionFile(data.sessionId, data.projectPath)
     if (!filePath) {
