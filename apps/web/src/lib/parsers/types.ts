@@ -169,6 +169,12 @@ export const ModelUsageSchema = z.record(
   }),
 )
 
+/**
+ * Per-day per-model token split. Only populated for days derived from session
+ * JSONL; days covered solely by Claude Code's stats-cache.json have no per-type
+ * split. May therefore be partial relative to `modelUsage` — consumers must not
+ * assume its totals match.
+ */
 export const DailyModelUsageSchema = z.object({
   date: z.string(),
   usageByModel: ModelUsageSchema,
@@ -193,7 +199,10 @@ export const StatsCacheSchema = z.object({
   firstSessionDate: z.string(),
   hourCounts: z.record(z.string(), z.number()),
   totalSpeculationTimeSavedMs: z.number().optional(),
-  /** Per-day per-model token split (dashboard-derived, JSONL days only) */
+  /**
+   * Per-day per-model token split (dashboard-derived, JSONL days only).
+   * Partial relative to `modelUsage` — totals are not guaranteed to match.
+   */
   dailyModelUsage: z.array(DailyModelUsageSchema).optional(),
 })
 
