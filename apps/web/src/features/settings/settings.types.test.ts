@@ -30,6 +30,12 @@ describe('normalizeModelId', () => {
     expect(normalizeModelId('claude-sonnet-4-2025')).toBe('claude-sonnet-4-2025')
   })
 
+  it('strips [1m] and other bracketed suffixes', () => {
+    expect(normalizeModelId('claude-opus-4-6[1m]')).toBe('claude-opus-4-6')
+    expect(normalizeModelId('claude-sonnet-4-5-20250929[1m]')).toBe('claude-sonnet-4-5')
+    expect(normalizeModelId('claude-opus-5-5[beta]')).toBe('claude-opus-5-5')
+  })
+
   it('only strips exactly 8-digit suffixes', () => {
     expect(normalizeModelId('claude-sonnet-4-2025051')).toBe('claude-sonnet-4-2025051') // 7 digits
     expect(normalizeModelId('claude-sonnet-4-202505144')).toBe('claude-sonnet-4-202505144') // 9 digits

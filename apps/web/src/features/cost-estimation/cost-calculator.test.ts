@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { calculateSessionCost, getMergedPricing } from './cost-calculator'
+import { calculateSessionCost, getMergedPricing, resolvePricing } from './cost-calculator'
 import { DEFAULT_PRICING, DEFAULT_SETTINGS } from '@/features/settings/settings.types'
 import type { TokenUsage } from '@/lib/parsers/types'
 import type { Settings } from '@/features/settings/settings.types'
@@ -82,9 +82,9 @@ describe('calculateSessionCost', () => {
     expect(Object.keys(result.byModel)).toHaveLength(0)
   })
 
-  it('falls back to sonnet-4 for unknown model', () => {
+  it('falls back to sonnet-5-5 for unknown model', () => {
     const tokensByModel: Record<string, TokenUsage> = {
-      'unknown-model-xyz': {
+      'claude-unknown-xyz': {
         inputTokens: 1_000_000,
         outputTokens: 0,
         cacheReadInputTokens: 0,
@@ -95,17 +95,107 @@ describe('calculateSessionCost', () => {
     const pricingTable = getMergedPricing(DEFAULT_SETTINGS)
     const result = calculateSessionCost(tokensByModel, pricingTable)
 
-    // Falls back to claude-sonnet-4 pricing: $3/MTok input
-    expect(result.totalUSD).toBe(3.0)
-    expect(result.byModel['unknown-model-xyz']).toEqual({
-      modelId: 'unknown-model-xyz',
-      displayName: 'Claude Sonnet 4', // uses fallback display name
-      inputCost: 3.0,
+    // Falls back to claude-sonnet-5-5 pricing: $2/MTok input
+    expect(result.totalUSD).toBe(2.0)
+    expect(result.byModel['claude-unknown-xyz']).toEqual({
+      modelId: 'claude-unknown-xyz',
+      displayName: 'Claude Sonnet 5.5', // uses fallback display name
+      inputCost: 2.0,
       outputCost: 0,
       cacheReadCost: 0,
       cacheWriteCost: 0,
-      totalCost: 3.0,
-      tokens: tokensByModel['unknown-model-xyz'],
+      totalCost: 2.0,
+      tokens: tokensByModel['claude-unknown-xyz'],
+    })
+  })
+
+  it('skips <synthetic> model entirely', () => {
+    const result = calculateSessionCost(
+      {
+        '<synthetic>': {
+          inputTokens: 1_000_000,
+          outputTokens: 0,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+        },
+      },
+      getMergedPricing(DEFAULT_SETTINGS),
+    )
+    expect(result.totalUSD).toBe(0)
+    expect(Object.keys(result.byModel)).toHaveLength(0)
+  })
+
+  it('prices claude-opus-5-5 with [1m] suffix at Opus 5.5 rates', () => {
+    const tokensByModel: Record<string, TokenUsage> = {
+      'claude-opus-5-5[1m]': {
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        cacheReadInputTokens: 1_000_000,
+        cacheCreationInputTokens: 1_000_000,
+      },
+    }
+    const result = calculateSessionCost(tokensByModel, getMergedPricing(DEFAULT_SETTINGS))
+    // 4 + 20 + 0.20 + 5
+    expect(result.totalUSD).toBeCloseTo(29.2, 10)
+    expect(result.byModel['claude-opus-5-5'].displayName).toBe('Claude Opus 5.5')
+  })
+
+  describe('1h cache writes (2x base input)', () => {
+    const pricing = getMergedPricing(DEFAULT_SETTINGS)
+    const opus = (cacheCreationInputTokens: number, cacheCreation1hInputTokens?: number) => ({
+      'claude-opus-5-5': {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens,
+        ...(cacheCreation1hInputTokens !== undefined ? { cacheCreation1hInputTokens } : {}),
+      },
+    })
+
+    it('prices 1M 1h-cache tokens on claude-opus-5-5 at $8', () => {
+      expect(calculateSessionCost(opus(1_000_000, 1_000_000), pricing).byCategory.cacheWrite).toBeCloseTo(8, 10)
+    })
+
+    it('prices 1M 5m-cache tokens on claude-opus-5-5 at $5', () => {
+      expect(calculateSessionCost(opus(1_000_000, 0), pricing).byCategory.cacheWrite).toBeCloseTo(5, 10)
+    })
+
+    it('prices a mixed 5m/1h split', () => {
+      // 0.5M * $5 + 0.5M * $8
+      const result = calculateSessionCost(opus(1_000_000, 500_000), pricing)
+      expect(result.byCategory.cacheWrite).toBeCloseTo(6.5, 10)
+      expect(result.totalUSD).toBeCloseTo(6.5, 10)
+    })
+
+    it('treats legacy usage without the 1h field as 5m', () => {
+      expect(calculateSessionCost(opus(1_000_000), pricing).byCategory.cacheWrite).toBeCloseTo(5, 10)
+    })
+
+    it('derives the 1h rate from overridden input price', () => {
+      const overridden = getMergedPricing({
+        ...DEFAULT_SETTINGS,
+        pricingOverrides: {
+          'claude-opus-5-5': { inputPerMTok: 10, outputPerMTok: 50, cacheReadPerMTok: 1, cacheWritePerMTok: 12.5 },
+        },
+      })
+      expect(calculateSessionCost(opus(1_000_000, 1_000_000), overridden).byCategory.cacheWrite).toBeCloseTo(20, 10)
+    })
+
+    it('accumulates the 1h field when merging raw IDs into one model', () => {
+      const result = calculateSessionCost(
+        {
+          ...opus(1_000, 400),
+          'claude-opus-5-5-20261101': {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadInputTokens: 0,
+            cacheCreationInputTokens: 1_000,
+            cacheCreation1hInputTokens: 300,
+          },
+        },
+        pricing,
+      )
+      expect(result.byModel['claude-opus-5-5'].tokens.cacheCreation1hInputTokens).toBe(700)
     })
   })
 
@@ -271,5 +361,79 @@ describe('getMergedPricing', () => {
       expect(result[modelId].cacheReadPerMTok).toBe(1.0)
       expect(result[modelId].cacheWritePerMTok).toBe(12.5)
     }
+  })
+})
+
+describe('DEFAULT_PRICING', () => {
+  it('contains the current model lineup with verified prices', () => {
+    const byId = Object.fromEntries(DEFAULT_PRICING.map((p) => [p.modelId, p]))
+    const expected: Array<[string, string, number, number, number, number]> = [
+      ['claude-fable-5-2', 'Claude Fable 5.2', 8, 40, 0.2, 10],
+      ['claude-fable-5-1', 'Claude Fable 5.1', 10, 50, 0.25, 12.5],
+      ['claude-fable-5', 'Claude Fable 5', 10, 50, 1, 12.5],
+      ['claude-opus-5-5', 'Claude Opus 5.5', 4, 20, 0.2, 5],
+      ['claude-opus-5', 'Claude Opus 5', 5, 25, 0.5, 6.25],
+      ['claude-opus-4-8', 'Claude Opus 4.8', 5, 25, 0.5, 6.25],
+      ['claude-opus-4-7', 'Claude Opus 4.7', 5, 25, 0.5, 6.25],
+      ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 2, 10, 0.1, 2.5],
+      ['claude-sonnet-5', 'Claude Sonnet 5', 2, 10, 0.2, 2.5],
+      ['claude-sonnet-4-6', 'Claude Sonnet 4.6', 3, 15, 0.3, 3.75],
+      ['claude-haiku-5-5', 'Claude Haiku 5.5', 0.1, 0.5, 0.01, 0.125],
+    ]
+    for (const [id, name, input, output, cacheRead, cacheWrite] of expected) {
+      expect(byId[id], id).toEqual({
+        modelId: id,
+        displayName: name,
+        inputPerMTok: input,
+        outputPerMTok: output,
+        cacheReadPerMTok: cacheRead,
+        cacheWritePerMTok: cacheWrite,
+      })
+    }
+  })
+})
+
+describe('resolvePricing', () => {
+  const table = getMergedPricing(DEFAULT_SETTINGS)
+
+  it('uses exact normalized match', () => {
+    expect(resolvePricing('claude-opus-4-6-20260101', table)?.modelId).toBe('claude-opus-4-6')
+    expect(resolvePricing('claude-sonnet-4', table)?.modelId).toBe('claude-sonnet-4')
+  })
+
+  it('falls back to the newest entry of the same family', () => {
+    expect(resolvePricing('claude-opus-6-0', table)?.modelId).toBe('claude-opus-5-5')
+    expect(resolvePricing('claude-haiku-9', table)?.modelId).toBe('claude-haiku-5-5')
+    expect(resolvePricing('claude-fable-6', table)?.modelId).toBe('claude-fable-5-2')
+    expect(resolvePricing('claude-mythos-preview', table)?.modelId).toBe('claude-fable-5-2')
+  })
+
+  it('resolves bare aliases used as Agent model input', () => {
+    expect(resolvePricing('sonnet', table)?.modelId).toBe('claude-sonnet-5-5')
+    expect(resolvePricing('opus', table)?.modelId).toBe('claude-opus-5-5')
+    expect(resolvePricing('haiku', table)?.modelId).toBe('claude-haiku-5-5')
+  })
+
+  it('falls back to claude-sonnet-5-5 for unrecognized claude ids', () => {
+    expect(resolvePricing('claude-whatever', table)?.modelId).toBe('claude-sonnet-5-5')
+  })
+
+  it('returns no pricing for non-Claude ids', () => {
+    expect(resolvePricing('gpt-whatever', table)).toBeUndefined()
+  })
+
+  it('respects user overrides on the resolved entry', () => {
+    const overridden = getMergedPricing({
+      ...DEFAULT_SETTINGS,
+      pricingOverrides: {
+        'claude-opus-5-5': {
+          inputPerMTok: 1,
+          outputPerMTok: 1,
+          cacheReadPerMTok: 1,
+          cacheWritePerMTok: 1,
+        },
+      },
+    })
+    expect(resolvePricing('opus', overridden)?.inputPerMTok).toBe(1)
   })
 })

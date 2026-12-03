@@ -34,7 +34,7 @@ export function AgentDispatchesPanel({
       const agent = agents[i]
       if (!agent.tokens) continue
 
-      const modelKey = agent.model ?? 'claude-sonnet-4'
+      const modelKey = agent.model ?? 'claude-sonnet-5-5'
       const tokensByModel: Record<string, TokenUsage> = {
         [modelKey]: agent.tokens,
       }

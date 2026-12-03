@@ -49,6 +49,7 @@ function StatsPage() {
         outputTokens: usage.outputTokens,
         cacheReadInputTokens: usage.cacheReadInputTokens,
         cacheCreationInputTokens: usage.cacheCreationInputTokens,
+        cacheCreation1hInputTokens: usage.cacheCreation1hInputTokens,
       }
     }
     return result

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
-import { parseDetail } from './session-parser'
+import { parseDetail, parseSummary } from './session-parser'
 
 describe('parseSubagentSkills', () => {
   let tempDir: string
@@ -1140,6 +1140,268 @@ describe('parseSubagentSkills', () => {
 
       expect(result.agents).toHaveLength(1)
       expect(result.agents[0].skills).toEqual([])
+    })
+  })
+})
+
+describe('current Claude Code format compatibility', () => {
+  let tempDir: string
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-cc-compat-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  function writeSession(lines: object[]): string {
+    const filePath = path.join(tempDir, `s-${Math.random()}.jsonl`)
+    fs.writeFileSync(filePath, lines.map((l) => JSON.stringify(l)).join('\n'), 'utf-8')
+    return filePath
+  }
+
+  function userLine(extra: Record<string, unknown> = {}): object {
+    return {
+      parentUuid: null,
+      isSidechain: false,
+      type: 'user',
+      message: { role: 'user', content: 'hello' },
+      uuid: 'u1',
+      timestamp: '2026-11-20T10:00:00.000Z',
+      userType: 'external',
+      cwd: '/tmp/proj',
+      sessionId: 's1',
+      version: '2.1.320',
+      gitBranch: 'main',
+      ...extra,
+    }
+  }
+
+  const queueOp = {
+    type: 'queue-operation',
+    operation: 'enqueue',
+    timestamp: '2026-11-20T10:00:01.000Z',
+    sessionId: 's1',
+    content: 'x',
+  }
+
+  function assistantLine(
+    model: string,
+    contextTokens: number,
+    n: number,
+    extra: Record<string, unknown> = {},
+  ): object {
+    return {
+      parentUuid: 'u1',
+      isSidechain: false,
+      type: 'assistant',
+      message: {
+        model,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'hi' }],
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 10,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: Math.max(0, contextTokens - 10),
+          output_tokens: 50,
+          service_tier: 'standard',
+        },
+      },
+      requestId: `req_${n}`,
+      uuid: `a${n}`,
+      timestamp: `2026-11-20T10:00:${String(10 + n).padStart(2, '0')}.000Z`,
+      sessionId: 's1',
+      version: '2.1.320',
+      ...extra,
+    }
+  }
+
+  function syntheticLine(n: number): object {
+    return {
+      type: 'assistant',
+      message: {
+        model: '<synthetic>',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'API Error' }],
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+        },
+      },
+      uuid: `syn${n}`,
+      timestamp: `2026-11-20T10:00:${String(10 + n).padStart(2, '0')}.000Z`,
+      sessionId: 's1',
+      isApiErrorMessage: true,
+    }
+  }
+
+  async function summary(file: string) {
+    return parseSummary(file, 's1', '/tmp/proj', 'proj', 0)
+  }
+
+  async function detail(file: string) {
+    return parseDetail(file, 's1', '/tmp/proj', 'proj')
+  }
+
+  describe('interactive detection', () => {
+    it('treats claude-desktop session with queue-operation lines as interactive', async () => {
+      const file = writeSession([
+        queueOp,
+        { type: 'custom-title', customTitle: 'Some title', sessionId: 's1' },
+        userLine({ entrypoint: 'claude-desktop' }),
+        assistantLine('claude-opus-5-5', 1000, 1, { entrypoint: 'claude-desktop' }),
+      ])
+      expect((await summary(file))?.isInteractive).toBe(true)
+      expect((await detail(file)).isInteractive).toBe(true)
+    })
+
+    it('treats cli entrypoint as interactive', async () => {
+      const file = writeSession([userLine({ entrypoint: 'cli' }), queueOp])
+      expect((await summary(file))?.isInteractive).toBe(true)
+      expect((await detail(file)).isInteractive).toBe(true)
+    })
+
+    it('treats sdk-* entrypoints as non-interactive', async () => {
+      for (const entrypoint of ['sdk-cli', 'sdk-ts', 'sdk-py']) {
+        const file = writeSession([userLine({ entrypoint })])
+        expect((await summary(file))?.isInteractive).toBe(false)
+        expect((await detail(file)).isInteractive).toBe(false)
+      }
+    })
+
+    it('falls back to queue-operation rule for legacy files without entrypoint', async () => {
+      const legacyQueued = writeSession([queueOp, userLine()])
+      expect((await summary(legacyQueued))?.isInteractive).toBe(false)
+      expect((await detail(legacyQueued)).isInteractive).toBe(false)
+
+      const legacyPlain = writeSession([userLine()])
+      expect((await summary(legacyPlain))?.isInteractive).toBe(true)
+      expect((await detail(legacyPlain)).isInteractive).toBe(true)
+    })
+  })
+
+  describe('<synthetic> model', () => {
+    it('is excluded from summary model, models, tokensByModel and context model', async () => {
+      const file = writeSession([
+        userLine({ entrypoint: 'cli' }),
+        syntheticLine(1),
+        assistantLine('claude-opus-5-5', 5000, 2),
+        syntheticLine(3),
+      ])
+
+      expect((await summary(file))?.model).toBe('claude-opus-5-5')
+
+      const result = await detail(file)
+      expect(result.models).toEqual(['claude-opus-5-5'])
+      expect(Object.keys(result.tokensByModel)).toEqual(['claude-opus-5-5'])
+      expect(result.contextWindow?.modelName).toBe('claude-opus-5-5')
+      expect(result.contextWindow?.currentContextSize).toBe(5000)
+      // Turns themselves are kept
+      expect(result.turns.some((t) => t.model === '<synthetic>')).toBe(true)
+    })
+  })
+
+  describe('1h cache writes', () => {
+    function withCacheCreation(n: number, cacheCreation?: object): object {
+      const line = assistantLine('claude-opus-5-5', 5000, n) as { message: { usage: object } }
+      line.message.usage = {
+        input_tokens: 10,
+        cache_creation_input_tokens: 1000,
+        cache_read_input_tokens: 4000,
+        output_tokens: 50,
+        ...(cacheCreation ? { cache_creation: cacheCreation } : {}),
+      }
+      return line
+    }
+
+    it('parses cache_creation.ephemeral_1h_input_tokens into totals and tokensByModel', async () => {
+      const result = await detail(
+        writeSession([
+          userLine({ entrypoint: 'cli' }),
+          withCacheCreation(1, { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }),
+          withCacheCreation(2, { ephemeral_5m_input_tokens: 400, ephemeral_1h_input_tokens: 600 }),
+        ]),
+      )
+      expect(result.totalTokens.cacheCreationInputTokens).toBe(2000)
+      expect(result.totalTokens.cacheCreation1hInputTokens).toBe(1600)
+      expect(result.tokensByModel['claude-opus-5-5'].cacheCreation1hInputTokens).toBe(1600)
+    })
+
+    it('leaves the 1h field unset for legacy lines without cache_creation', async () => {
+      const result = await detail(
+        writeSession([userLine({ entrypoint: 'cli' }), withCacheCreation(1)]),
+      )
+      expect(result.totalTokens.cacheCreationInputTokens).toBe(1000)
+      expect(result.totalTokens.cacheCreation1hInputTokens ?? 0).toBe(0)
+      expect(result.tokensByModel['claude-opus-5-5'].cacheCreation1hInputTokens ?? 0).toBe(0)
+    })
+  })
+
+  describe('context window limit', () => {
+    async function contextFor(lines: object[]) {
+      return (await detail(writeSession([userLine({ entrypoint: 'cli' }), ...lines])))
+        .contextWindow
+    }
+
+    it('uses 1M for claude-opus-5-5', async () => {
+      const cw = await contextFor([assistantLine('claude-opus-5-5', 50_000, 1)])
+      expect(cw?.contextLimit).toBe(1_000_000)
+    })
+
+    it('uses 1M for 4.6+ and 5.x families', async () => {
+      for (const model of [
+        'claude-sonnet-4-6',
+        'claude-opus-4-7',
+        'claude-opus-4-8',
+        'claude-sonnet-5-5',
+        'claude-haiku-5-5',
+        'claude-fable-5-2',
+        'claude-mythos-preview',
+      ]) {
+        const cw = await contextFor([assistantLine(model, 50_000, 1)])
+        expect(cw?.contextLimit, model).toBe(1_000_000)
+      }
+    })
+
+    it('uses 200k for claude-haiku-4-5 and older models', async () => {
+      for (const model of [
+        'claude-haiku-4-5-20251001',
+        'claude-sonnet-4-5',
+        'claude-opus-4-1',
+        'claude-sonnet-4-20250514',
+        'claude-3-5-sonnet-20241022',
+        'some-unknown-model',
+      ]) {
+        const cw = await contextFor([assistantLine(model, 50_000, 1)])
+        expect(cw?.contextLimit, model).toBe(200_000)
+      }
+    })
+
+    it('forces 1M for [1m] suffix', async () => {
+      const cw = await contextFor([assistantLine('claude-sonnet-4-5[1m]', 50_000, 1)])
+      expect(cw?.contextLimit).toBe(1_000_000)
+    })
+
+    it('bumps to 1M when observed context exceeds the looked-up limit', async () => {
+      const cw = await contextFor([
+        assistantLine('claude-sonnet-4-5', 50_000, 1),
+        assistantLine('claude-sonnet-4-5', 254_000, 2),
+      ])
+      expect(cw?.contextLimit).toBe(1_000_000)
+    })
+
+    it('uses the model of the last assistant message with usage', async () => {
+      const cw = await contextFor([
+        assistantLine('claude-haiku-4-5', 10_000, 1),
+        assistantLine('claude-opus-5-5', 20_000, 2),
+        syntheticLine(3),
+      ])
+      expect(cw?.modelName).toBe('claude-opus-5-5')
+      expect(cw?.contextLimit).toBe(1_000_000)
     })
   })
 })

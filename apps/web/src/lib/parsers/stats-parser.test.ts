@@ -288,6 +288,52 @@ describe('parseStats', () => {
     })
   })
 
+  describe('1h cache writes in modelUsage', () => {
+    it('carries cacheCreation1hInputTokens from session tokensByModel into modelUsage', async () => {
+      const { promises: fsMock } = await import('node:fs')
+      const { readDiskCache } = await import('@/lib/cache/disk-cache')
+      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
+      const { parseDetail } = await import('@/lib/parsers/session-parser')
+      const parseStats = await freshParseStats()
+
+      const now = new Date().toISOString()
+      const staleStats = makeStatsCache({
+        lastComputedDate: '2024-01-01T00:00:00.000Z',
+        modelUsage: {
+          'claude-opus-5-5': {
+            inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 100,
+          },
+        },
+      })
+
+      vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
+      vi.mocked(readDiskCache).mockReturnValue(staleStats)
+      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([{
+        sessionId: 's1', projectPath: '/proj', projectName: 'proj', branch: 'main', cwd: '/proj',
+        startedAt: now, lastActiveAt: now, durationMs: 1000, messageCount: 1, userMessageCount: 1,
+        assistantMessageCount: 0, isActive: false, model: 'claude-opus-5-5', version: '1.0.0',
+        toolCallCount: 0, fileSizeBytes: 1, isInteractive: true, filePath: '/proj/s1.jsonl',
+      }])
+      const usage = {
+        inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 1000, cacheCreation1hInputTokens: 800,
+      }
+      vi.mocked(parseDetail).mockResolvedValue({
+        sessionId: 's1', projectPath: '/proj', projectName: 'proj', branch: 'main', isInteractive: true,
+        turns: [{ uuid: 't1', type: 'user', timestamp: now, toolCalls: [] }],
+        totalTokens: usage,
+        tokensByModel: { 'claude-opus-5-5': usage },
+        toolFrequency: {}, errors: [], models: ['claude-opus-5-5'],
+        agents: [], skills: [], tasks: [], contextWindow: null,
+      })
+
+      const result = await parseStats()
+
+      expect(result?.modelUsage['claude-opus-5-5'].cacheCreationInputTokens).toBe(1100)
+      expect(result?.modelUsage['claude-opus-5-5'].cacheCreation1hInputTokens).toBe(800)
+    })
+  })
+
   describe('merge cache — avoids re-scanning within 60 seconds', () => {
     it('returns merge cache on repeated stale calls within 60 seconds', async () => {
       const { promises: fsMock } = await import('node:fs')
