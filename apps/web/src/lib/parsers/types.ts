@@ -135,6 +135,8 @@ export interface SessionError {
   timestamp: string
   message: string
   type: string
+  /** Tool that produced the error (tool_result errors only) */
+  toolName?: string
 }
 
 // --- Stats cache (from ~/.claude/stats-cache.json) ---
@@ -235,6 +237,7 @@ export interface RawJsonlMessage {
       // tool_result fields
       tool_use_id?: string
       content?: string | Array<{ type: string; text?: string }>
+      is_error?: boolean
     }>
     usage?: {
       input_tokens?: number
@@ -282,4 +285,6 @@ export interface RawJsonlMessage {
   slug?: string
   subtype?: string
   level?: string
+  /** system api_error lines */
+  error?: { message?: string; formatted?: string }
 }
