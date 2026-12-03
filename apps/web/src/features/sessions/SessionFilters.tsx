@@ -18,6 +18,7 @@ export function SessionFilters({ projects, activeCount }: SessionFiltersProps) {
 
   // Local search state with debounce
   const [localSearch, setLocalSearch] = useState(urlSearch)
+  const [prevUrlSearch, setPrevUrlSearch] = useState(urlSearch)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Clean up debounce timer on unmount
@@ -30,9 +31,10 @@ export function SessionFilters({ projects, activeCount }: SessionFiltersProps) {
   }, [])
 
   // Sync local search when URL changes externally (e.g. browser back/forward)
-  useEffect(() => {
+  if (urlSearch !== prevUrlSearch) {
+    setPrevUrlSearch(urlSearch)
     setLocalSearch(urlSearch)
-  }, [urlSearch])
+  }
 
   function handleSearchChange(value: string) {
     setLocalSearch(value)

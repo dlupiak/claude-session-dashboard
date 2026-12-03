@@ -120,7 +120,7 @@ export async function paginateAndFilterSessions(
 }
 
 export const getPaginatedSessions = createServerFn({ method: 'GET' })
-  .inputValidator((input: unknown) => paginatedSessionsInputSchema.parse(input))
+  .validator((input: unknown) => paginatedSessionsInputSchema.parse(input))
   .handler(async ({ data }): Promise<PaginatedSessionsResult> => {
     const allSessions = await scanAllSessions()
     return paginateAndFilterSessions(allSessions, data)
