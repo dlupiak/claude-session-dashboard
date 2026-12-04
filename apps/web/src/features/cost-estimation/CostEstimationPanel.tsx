@@ -6,12 +6,34 @@ import type { CostBreakdown } from './cost-estimation.types'
 
 interface CostEstimationPanelProps {
   tokensByModel: Record<string, TokenUsage>
+  /** Tokens excluding inherited history; when present, breakdowns show this session's own cost. */
+  ownTokensByModel?: Record<string, TokenUsage>
+  parentSession?: { sessionId: string; via: string }
+  /** Project search param for the parent session link. */
+  projectPath?: string
 }
 
-export function CostEstimationPanel({ tokensByModel }: CostEstimationPanelProps) {
-  const { cost, isLoading } = useSessionCost(tokensByModel)
+export function CostEstimationPanel({
+  tokensByModel,
+  ownTokensByModel,
+  parentSession,
+  projectPath,
+}: CostEstimationPanelProps) {
+  const { cost, isLoading } = useSessionCost(ownTokensByModel ?? tokensByModel)
+  const { cost: totalCost, isLoading: isTotalLoading } = useSessionCost(tokensByModel)
+  const hasInherited = ownTokensByModel !== undefined
+  const parentLink = parentSession && (
+    <Link
+      to="/sessions/$sessionId"
+      params={{ sessionId: parentSession.sessionId }}
+      search={{ project: projectPath }}
+      className="font-mono text-brand-300 hover:underline"
+    >
+      {parentSession.sessionId.slice(0, 8)}
+    </Link>
+  )
 
-  if (isLoading) {
+  if (isLoading || isTotalLoading) {
     return (
       <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-4">
         <div className="h-6 w-32 animate-pulse rounded bg-gray-800" />
@@ -19,7 +41,7 @@ export function CostEstimationPanel({ tokensByModel }: CostEstimationPanelProps)
     )
   }
 
-  if (!cost || cost.totalUSD === 0) {
+  if (!cost || !totalCost || totalCost.totalUSD === 0) {
     return (
       <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-4">
         <h3 className="text-sm font-semibold text-gray-300">Cost Estimation</h3>
@@ -34,9 +56,26 @@ export function CostEstimationPanel({ tokensByModel }: CostEstimationPanelProps)
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold text-gray-300">Cost Estimation</h3>
         <span className="font-mono text-lg font-bold text-gray-100">
+          {hasInherited && (
+            <span className="mr-1 text-xs font-normal text-gray-400">This session</span>
+          )}
           ~{formatUSD(cost.totalUSD)}
         </span>
       </div>
+      {hasInherited && (
+        <div className="mt-1 space-y-0.5 text-right text-[10px] text-gray-500">
+          <p>
+            Including inherited history{' '}
+            <span className="font-mono text-gray-400">~{formatUSD(totalCost.totalUSD)}</span>
+          </p>
+          {parentLink && <p>Inherited from session {parentLink}</p>}
+        </div>
+      )}
+      {!hasInherited && parentLink && (
+        <p className="mt-1 text-right text-[10px] text-gray-500">
+          Started from session {parentLink}
+        </p>
+      )}
 
       {/* Category breakdown */}
       <div className="mt-4">

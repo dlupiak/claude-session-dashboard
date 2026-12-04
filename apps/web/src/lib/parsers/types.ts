@@ -154,6 +154,8 @@ export interface RequestRecord {
   /** Subagent id (agent-<id>.jsonl, or progress data.agentId) when source is 'subagent'. */
   agentId?: string
   usage: RequestUsage
+  /** Session the transcript line came from when it differs from the session being parsed (history copied by a fork/resume); absent for this session's own requests. */
+  originSessionId?: string
 }
 
 export interface SessionDetail {
@@ -175,6 +177,13 @@ export interface SessionDetail {
   contextWindow: ContextWindowData | null
   /** Distinct requests from main and subagent transcripts, sorted by timestamp; tokensByModel and totalTokens are derived from it. */
   requests: RequestRecord[]
+  /** Per-model tokens excluding history inherited from the parent session; absent when nothing was inherited. */
+  ownTokensByModel?: Record<string, TokenUsage>
+  /**
+   * Session this one was forked/resumed/launched from. From the `derived-from` record when present
+   * (via = its `via`, e.g. 'launch' | 'compact'), else the sessionId of the last copied history line (via 'history').
+   */
+  parentSession?: { sessionId: string; via: string }
 }
 
 export interface SessionError {
@@ -279,7 +288,7 @@ export interface HistoryEntry {
  *              agentId still appears in tool_result text and toolUseResult.
  */
 export interface RawJsonlMessage {
-  type: 'user' | 'assistant' | 'system' | 'progress' | 'file-history-snapshot'
+  type: 'user' | 'assistant' | 'system' | 'progress' | 'file-history-snapshot' | 'derived-from'
   uuid?: string
   parentUuid?: string
   sessionId?: string
@@ -360,6 +369,8 @@ export interface RawJsonlMessage {
   slug?: string
   subtype?: string
   level?: string
+  /** derived-from lines: sessions this one was derived from */
+  sessions?: Array<{ type?: string; id?: string; via?: string }>
   /** system api_error lines */
   error?: { message?: string; formatted?: string }
 }

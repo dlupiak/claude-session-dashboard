@@ -95,7 +95,10 @@ function SessionDetailPage() {
             {startedAt && <span>{formatDateTime(startedAt)}</span>}
             <span>{formatDuration(durationMs)}</span>
             <span>{detail.turns.length} turns</span>
-            <CostSummaryLine tokensByModel={detail.tokensByModel} />
+            <CostSummaryLine
+              tokensByModel={detail.ownTokensByModel ?? detail.tokensByModel}
+              ownOnly={detail.ownTokensByModel !== undefined}
+            />
           </div>
           {detail.models.length > 0 && (
             <div className="mt-1 flex gap-1">
@@ -138,7 +141,12 @@ function SessionDetailPage() {
 
       {/* Cost estimation */}
       <div className="mt-4">
-        <CostEstimationPanel tokensByModel={detail.tokensByModel} />
+        <CostEstimationPanel
+          tokensByModel={detail.tokensByModel}
+          ownTokensByModel={detail.ownTokensByModel}
+          parentSession={detail.parentSession}
+          projectPath={project}
+        />
       </div>
 
       {/* Agent Dispatches */}

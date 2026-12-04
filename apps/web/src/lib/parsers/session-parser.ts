@@ -186,6 +186,10 @@ export async function parseDetail(
   // Dedup for turn.tokens and agent progress tokens (first line per requestId)
   const seenRequestIds = new Set<string>()
 
+  // Fork/resume lineage: derived-from record, else the last line carrying another session's id
+  let derivedFrom: { sessionId: string; via: string } | undefined
+  let lastForeignSessionId: string | undefined
+
   const stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
   let lineNo = 0
@@ -196,6 +200,15 @@ export async function parseDetail(
     if (!msg || msg.type === 'file-history-snapshot') continue
 
     if (msg.gitBranch && !branch) branch = msg.gitBranch
+
+    const originSessionId = foreignSessionId(msg, sessionId)
+    if (originSessionId) lastForeignSessionId = originSessionId
+    if (msg.type === 'derived-from' && !derivedFrom) {
+      const parent = msg.sessions?.[0]
+      if (typeof parent?.id === 'string' && parent.id && parent.id !== sessionId) {
+        derivedFrom = { sessionId: parent.id, via: parent.via ?? 'unknown' }
+      }
+    }
 
     // Legacy progress lines carry subagent API usage
     const progressMessage = msg.type === 'progress' ? msg.data?.message?.message : undefined
@@ -208,6 +221,7 @@ export async function parseDetail(
         agentId: msg.data?.agentId,
         usage: toRequestUsage(progressMessage.usage),
       }
+      if (originSessionId) record.originSessionId = originSessionId
       if (msg.parentToolUseID) {
         const group = progressRequestsByToolUseId.get(msg.parentToolUseID) ?? []
         group.push(record)
@@ -348,6 +362,7 @@ export async function parseDetail(
             model: msg.message.model ?? 'unknown',
             source: 'main',
             usage: toRequestUsage(msg.message.usage),
+            ...(originSessionId && { originSessionId }),
           })
         }
 
@@ -489,7 +504,7 @@ export async function parseDetail(
   await Promise.all(
     Array.from(subagentFileMap, async ([agentId, subagentFilePath]) => {
       try {
-        subagentDetails.set(agentId, await parseSubagentDetail(subagentFilePath, agentId))
+        subagentDetails.set(agentId, await parseSubagentDetail(subagentFilePath, agentId, sessionId))
       } catch {
         // Subagent file is not readable — skip
       }
@@ -558,6 +573,13 @@ export async function parseDetail(
   )
   const totalTokens = sumRequestTokens(requests)
   const tokensByModel = sumRequestTokensByModel(requests)
+  const hasInherited = requests.some((r) => r.originSessionId)
+  const ownTokensByModel = hasInherited
+    ? sumRequestTokensByModel(requests.filter((r) => !r.originSessionId))
+    : undefined
+  const parentSession =
+    derivedFrom ??
+    (lastForeignSessionId ? { sessionId: lastForeignSessionId, via: 'history' } : undefined)
 
   // Build context window data
   const contextWindow = buildContextWindowData(
@@ -582,6 +604,8 @@ export async function parseDetail(
     tasks,
     contextWindow,
     requests,
+    ...(ownTokensByModel && { ownTokensByModel }),
+    ...(parentSession && { parentSession }),
   }
 }
 
@@ -652,6 +676,7 @@ interface SubagentDetail {
 async function parseSubagentDetail(
   subagentFilePath: string,
   agentId: string,
+  sessionId: string,
 ): Promise<SubagentDetail> {
   const skills: SkillInvocation[] = []
   const toolCalls: Record<string, number> = {}
@@ -704,6 +729,7 @@ async function parseSubagentDetail(
 
       // One record per API request (largest output_tokens wins across repeated lines)
       if (msg.message.usage && msg.message.model !== SYNTHETIC_MODEL) {
+        const originSessionId = foreignSessionId(msg, sessionId)
         upsertRequest(requestMap, {
           requestId: msg.requestId ?? msg.message.id ?? `line:${subagentFilePath}:${lineNo}`,
           timestamp: msg.timestamp ?? '',
@@ -711,6 +737,7 @@ async function parseSubagentDetail(
           source: 'subagent',
           agentId,
           usage: toRequestUsage(msg.message.usage),
+          ...(originSessionId && { originSessionId }),
         })
       }
 
@@ -829,6 +856,13 @@ function toRequestUsage(u: RawUsage): RequestUsage {
   if (u.service_tier !== undefined) usage.serviceTier = u.service_tier
   if (u.inference_geo !== undefined) usage.inferenceGeo = u.inference_geo
   return usage
+}
+
+/** The line's sessionId when it is a non-empty id other than `ownSessionId` (history copied by a fork/resume). */
+export function foreignSessionId(msg: RawJsonlMessage, ownSessionId: string): string | undefined {
+  return typeof msg.sessionId === 'string' && msg.sessionId && msg.sessionId !== ownSessionId
+    ? msg.sessionId
+    : undefined
 }
 
 /** First line creates the record; a later line replaces usage only when its output_tokens is strictly larger. */
