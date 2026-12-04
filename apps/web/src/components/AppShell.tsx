@@ -28,6 +28,17 @@ const NAV_ITEMS = [
     ),
   },
   {
+    to: '/errors',
+    label: 'Errors',
+    icon: (
+      <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+        <path d="M8 1.5L15 14H1L8 1.5z" />
+        <line x1="8" y1="6" x2="8" y2="9.5" strokeLinecap="round" />
+        <circle cx="8" cy="11.75" r="0.5" fill="currentColor" />
+      </svg>
+    ),
+  },
+  {
     to: '/settings',
     label: 'Settings',
     icon: (
