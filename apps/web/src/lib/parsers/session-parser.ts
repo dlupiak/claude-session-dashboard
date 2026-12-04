@@ -13,6 +13,8 @@ import type {
   RawJsonlMessage,
   ContextWindowSnapshot,
   ContextWindowData,
+  RequestRecord,
+  RequestUsage,
 } from './types'
 import { discoverSubagentFiles } from './subagent-discovery'
 
@@ -161,13 +163,8 @@ export async function parseDetail(
   const modelsSet = new Set<string>()
   let contextModelName = 'unknown'
   let branch: string | null = null
-  const totalTokens: TokenUsage = {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadInputTokens: 0,
-    cacheCreationInputTokens: 0,
-  }
-  const tokensByModel: Record<string, TokenUsage> = {}
+  // One record per distinct API request, shared by the main and all subagent transcripts
+  const requestMap: RequestMap = new Map()
 
   // Maps for linking agent stats
   const agentByToolUseId = new Map<string, AgentInvocation>()
@@ -175,6 +172,8 @@ export async function parseDetail(
   const agentProgressToolCalls = new Map<string, Record<string, number>>()
   const agentProgressModel = new Map<string, string>()
   const agentIdByToolUseId = new Map<string, string>()
+  // Progress-line requests per dispatching tool_use id; dropped later if the agent has a subagent file
+  const progressRequestsByToolUseId = new Map<string, RequestRecord[]>()
 
   // Map for linking TaskCreate tool_use_id to pending task
   const pendingTaskByToolUseId = new Map<string, TaskItem>()
@@ -184,17 +183,39 @@ export async function parseDetail(
   const contextSnapshots: ContextWindowSnapshot[] = []
   let assistantTurnIndex = 0
 
-  // Dedup: skip token accumulation for repeated requestIds (same API call logged multiple times)
+  // Dedup for turn.tokens and agent progress tokens (first line per requestId)
   const seenRequestIds = new Set<string>()
 
   const stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
+  let lineNo = 0
 
   for await (const line of rl) {
+    lineNo++
     const msg = safeParse(line)
     if (!msg || msg.type === 'file-history-snapshot') continue
 
     if (msg.gitBranch && !branch) branch = msg.gitBranch
+
+    // Legacy progress lines carry subagent API usage
+    const progressMessage = msg.type === 'progress' ? msg.data?.message?.message : undefined
+    if (progressMessage?.usage && progressMessage.model !== SYNTHETIC_MODEL) {
+      const record: RequestRecord = {
+        requestId: msg.requestId ?? progressMessage.id ?? `line:${filePath}:${lineNo}`,
+        timestamp: msg.timestamp ?? '',
+        model: progressMessage.model ?? 'unknown',
+        source: 'subagent',
+        agentId: msg.data?.agentId,
+        usage: toRequestUsage(progressMessage.usage),
+      }
+      if (msg.parentToolUseID) {
+        const group = progressRequestsByToolUseId.get(msg.parentToolUseID) ?? []
+        group.push(record)
+        progressRequestsByToolUseId.set(msg.parentToolUseID, group)
+      } else {
+        upsertRequest(requestMap, record)
+      }
+    }
 
     // Track agent progress messages
     if (msg.type === 'progress' && msg.parentToolUseID) {
@@ -223,17 +244,6 @@ export async function parseDetail(
         const existing = agentProgressTokens.get(parentId) ?? createEmptyTokenUsage()
         addTokens(existing, tokens)
         agentProgressTokens.set(parentId, existing)
-
-        // Also add to session-level totals for accurate cost estimation
-        addTokens(totalTokens, tokens)
-
-        // Add to per-model tracking using model from progress message
-        const modelId = msg.data?.message?.message?.model ?? 'unknown'
-        if (modelId !== 'unknown') {
-          const modelExisting = tokensByModel[modelId] ?? createEmptyTokenUsage()
-          addTokens(modelExisting, tokens)
-          tokensByModel[modelId] = modelExisting
-        }
       }
 
       // Track tool calls within agent progress
@@ -331,16 +341,14 @@ export async function parseDetail(
         const isNewRequest = !requestId || !seenRequestIds.has(requestId)
         if (requestId) seenRequestIds.add(requestId)
 
-        if (isNewRequest) {
-          addTokens(totalTokens, tokens)
-
-          // Track per-model token usage
-          if (msg.message.model && !isSynthetic) {
-            const modelId = msg.message.model
-            const existing = tokensByModel[modelId] ?? createEmptyTokenUsage()
-            addTokens(existing, tokens)
-            tokensByModel[modelId] = existing
-          }
+        if (!isSynthetic) {
+          upsertRequest(requestMap, {
+            requestId: requestId ?? msg.message.id ?? `line:${filePath}:${lineNo}`,
+            timestamp: msg.timestamp ?? '',
+            model: msg.message.model ?? 'unknown',
+            source: 'main',
+            usage: toRequestUsage(msg.message.usage),
+          })
         }
 
         // Track context window snapshot (always — tracks what was sent to the API, not billing)
@@ -476,82 +484,80 @@ export async function parseDetail(
   const sessionDir = filePath.replace(/\.jsonl$/, '')
   const subagentFileMap = await discoverSubagentFiles(sessionDir)
 
-  // Track which agentIds have been matched to a known agent dispatch
-  const matchedAgentIds = new Set<string>()
-
-  // Enrich agents with agentId and subagent detail (skills, tokens, tools, model)
+  // Parse every subagent file once (matched and orphan) and add its requests to the ledger
+  const subagentDetails = new Map<string, SubagentDetail>()
   await Promise.all(
-    agents.map(async (agent) => {
-      const agentId = agentIdByToolUseId.get(agent.toolUseId)
-      if (!agentId) return
-
-      agent.agentId = agentId
-      matchedAgentIds.add(agentId)
-
-      const subagentFilePath = subagentFileMap.get(agentId)
-      if (!subagentFilePath) return
-
+    Array.from(subagentFileMap, async ([agentId, subagentFilePath]) => {
       try {
-        const detail = await parseSubagentDetail(subagentFilePath)
-        mergeSubagentData(
-          agent,
-          detail,
-          agentProgressTokens.get(agent.toolUseId),
-          totalTokens,
-          tokensByModel,
-        )
+        subagentDetails.set(agentId, await parseSubagentDetail(subagentFilePath, agentId))
       } catch {
         // Subagent file is not readable — skip
       }
     }),
   )
-
-  // Task 6: Handle orphan subagent files (files not matched to any agent dispatch)
-  for (const [agentId, subagentFilePath] of subagentFileMap) {
-    if (matchedAgentIds.has(agentId)) continue
-
-    try {
-      const detail = await parseSubagentDetail(subagentFilePath)
-
-      const hasTokens = detail.tokens.inputTokens > 0 || detail.tokens.outputTokens > 0
-      const hasActivity = hasTokens || detail.skills.length > 0 || detail.totalToolUseCount > 0
-
-      // Add tokens to session-level totals
-      if (hasTokens) {
-        addTokens(totalTokens, detail.tokens)
-
-        // Add to per-model tracking
-        if (detail.model) {
-          const existing = tokensByModel[detail.model] ?? createEmptyTokenUsage()
-          addTokens(existing, detail.tokens)
-          tokensByModel[detail.model] = existing
-        }
-      }
-
-      // Merge tool calls into session-level tool frequency
-      for (const [toolName, count] of Object.entries(detail.toolCalls)) {
-        toolFrequency[toolName] = (toolFrequency[toolName] ?? 0) + count
-      }
-
-      // Push a synthetic AgentInvocation for this orphan subagent only if meaningful
-      if (hasActivity) {
-        agents.push({
-          subagentType: 'unknown',
-          description: '',
-          timestamp: '',
-          toolUseId: `orphan-${agentId}`,
-          agentId,
-          tokens: detail.tokens,
-          toolCalls: detail.toolCalls,
-          model: detail.model,
-          totalToolUseCount: detail.totalToolUseCount,
-          skills: detail.skills,
-        })
-      }
-    } catch {
-      // Subagent file not readable — skip
+  for (const agentId of subagentFileMap.keys()) {
+    for (const record of subagentDetails.get(agentId)?.requests ?? []) {
+      upsertRequest(requestMap, record)
     }
   }
+  // A readable subagent file is the complete source: progress records only count for agents without one
+  for (const [toolUseId, group] of progressRequestsByToolUseId) {
+    const agentId = agentIdByToolUseId.get(toolUseId) ?? group.find((r) => r.agentId)?.agentId
+    if (agentId && subagentDetails.has(agentId)) continue
+    for (const record of group) upsertRequest(requestMap, { ...record, agentId })
+  }
+
+  // Track which agentIds have been matched to a known agent dispatch
+  const matchedAgentIds = new Set<string>()
+
+  // Enrich agents with agentId and subagent detail (skills, tokens, tools, model)
+  for (const agent of agents) {
+    const agentId = agentIdByToolUseId.get(agent.toolUseId)
+    if (!agentId) continue
+
+    agent.agentId = agentId
+    matchedAgentIds.add(agentId)
+
+    const detail = subagentDetails.get(agentId)
+    if (detail) mergeSubagentData(agent, detail)
+  }
+
+  // Handle orphan subagent files (files not matched to any agent dispatch)
+  for (const agentId of subagentFileMap.keys()) {
+    const detail = subagentDetails.get(agentId)
+    if (!detail || matchedAgentIds.has(agentId)) continue
+
+    const hasTokens = detail.tokens.inputTokens > 0 || detail.tokens.outputTokens > 0
+    const hasActivity = hasTokens || detail.skills.length > 0 || detail.totalToolUseCount > 0
+
+    // Merge tool calls into session-level tool frequency
+    for (const [toolName, count] of Object.entries(detail.toolCalls)) {
+      toolFrequency[toolName] = (toolFrequency[toolName] ?? 0) + count
+    }
+
+    // Push a synthetic AgentInvocation for this orphan subagent only if meaningful
+    if (hasActivity) {
+      agents.push({
+        subagentType: 'unknown',
+        description: '',
+        timestamp: '',
+        toolUseId: `orphan-${agentId}`,
+        agentId,
+        tokens: detail.tokens,
+        toolCalls: detail.toolCalls,
+        model: detail.model,
+        totalToolUseCount: detail.totalToolUseCount,
+        skills: detail.skills,
+      })
+    }
+  }
+
+  // Totals are derived from the request ledger
+  const requests = Array.from(requestMap.values()).sort((a, b) =>
+    a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0,
+  )
+  const totalTokens = sumRequestTokens(requests)
+  const tokensByModel = sumRequestTokensByModel(requests)
 
   // Build context window data
   const contextWindow = buildContextWindowData(
@@ -575,6 +581,7 @@ export async function parseDetail(
     skills,
     tasks,
     contextWindow,
+    requests,
   }
 }
 
@@ -623,6 +630,8 @@ interface SubagentDetail {
   toolCalls: Record<string, number>
   model?: string
   totalToolUseCount: number
+  /** Distinct requests in this file (source 'subagent'). */
+  requests: RequestRecord[]
 }
 
 /**
@@ -642,18 +651,13 @@ interface SubagentDetail {
  */
 async function parseSubagentDetail(
   subagentFilePath: string,
+  agentId: string,
 ): Promise<SubagentDetail> {
   const skills: SkillInvocation[] = []
-  const tokens: TokenUsage = {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadInputTokens: 0,
-    cacheCreationInputTokens: 0,
-  }
   const toolCalls: Record<string, number> = {}
   let model: string | undefined
   let totalToolUseCount = 0
-  const seenRequestIds = new Set<string>()
+  const requestMap: RequestMap = new Map()
 
   const stream = fs.createReadStream(subagentFilePath, { encoding: 'utf-8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
@@ -661,7 +665,9 @@ async function parseSubagentDetail(
   let lineCount = 0
   const MAX_LINES_FOR_INJECTED = 20
 
+  let lineNo = 0
   for await (const line of rl) {
+    lineNo++
     const msg = safeParse(line)
     if (!msg) continue
     lineCount++
@@ -691,20 +697,21 @@ async function parseSubagentDetail(
 
     // Extract data from assistant messages
     if (msg.type === 'assistant' && msg.message) {
-      const requestId = msg.requestId
-
-      // Only count tokens once per API call (messages from same call share requestId)
-      const isNewRequest = !requestId || !seenRequestIds.has(requestId)
-      if (requestId) seenRequestIds.add(requestId)
-
       // Extract model (use the first one found, which is the actual model)
       if (msg.message.model && msg.message.model !== SYNTHETIC_MODEL && !model) {
         model = msg.message.model
       }
 
-      // Accumulate tokens across all requests (cumulative total for the subagent)
-      if (isNewRequest && msg.message.usage) {
-        addTokens(tokens, toTokenUsage(msg.message.usage))
+      // One record per API request (largest output_tokens wins across repeated lines)
+      if (msg.message.usage && msg.message.model !== SYNTHETIC_MODEL) {
+        upsertRequest(requestMap, {
+          requestId: msg.requestId ?? msg.message.id ?? `line:${subagentFilePath}:${lineNo}`,
+          timestamp: msg.timestamp ?? '',
+          model: msg.message.model ?? 'unknown',
+          source: 'subagent',
+          agentId,
+          usage: toRequestUsage(msg.message.usage),
+        })
       }
 
       // Extract tool calls and skills from content blocks
@@ -733,7 +740,8 @@ async function parseSubagentDetail(
     }
   }
 
-  return { skills, tokens, toolCalls, model, totalToolUseCount }
+  const requests = Array.from(requestMap.values())
+  return { skills, tokens: sumRequestTokens(requests), toolCalls, model, totalToolUseCount, requests }
 }
 
 // --- Context window helpers ---
@@ -801,18 +809,75 @@ function createEmptyTokenUsage(): TokenUsage {
 
 type RawUsage = NonNullable<NonNullable<RawJsonlMessage['message']>['usage']>
 
-/** Convert raw API usage to TokenUsage; the 1h field is only set when non-zero. */
-function toTokenUsage(u: RawUsage): TokenUsage {
-  const tokens: TokenUsage = {
+type RequestMap = Map<string, RequestRecord>
+
+function toRequestUsage(u: RawUsage): RequestUsage {
+  const cacheCreationInputTokens = u.cache_creation_input_tokens ?? 0
+  const cacheCreation1hInputTokens = u.cache_creation?.ephemeral_1h_input_tokens ?? 0
+  const usage: RequestUsage = {
     inputTokens: u.input_tokens ?? 0,
     outputTokens: u.output_tokens ?? 0,
     cacheReadInputTokens: u.cache_read_input_tokens ?? 0,
-    cacheCreationInputTokens: u.cache_creation_input_tokens ?? 0,
+    cacheCreationInputTokens,
+    cacheCreation5mInputTokens:
+      u.cache_creation?.ephemeral_5m_input_tokens ?? cacheCreationInputTokens - cacheCreation1hInputTokens,
+    cacheCreation1hInputTokens,
+    webSearchRequests: u.server_tool_use?.web_search_requests ?? 0,
+    webFetchRequests: u.server_tool_use?.web_fetch_requests ?? 0,
+  }
+  if (u.speed !== undefined) usage.speed = u.speed
+  if (u.service_tier !== undefined) usage.serviceTier = u.service_tier
+  if (u.inference_geo !== undefined) usage.inferenceGeo = u.inference_geo
+  return usage
+}
+
+/** First line creates the record; a later line replaces usage only when its output_tokens is strictly larger. */
+function upsertRequest(map: RequestMap, record: RequestRecord): void {
+  const existing = map.get(record.requestId)
+  if (!existing) {
+    // Copy so later replacements never mutate the caller's record (e.g. SubagentDetail.requests)
+    map.set(record.requestId, { ...record, usage: { ...record.usage } })
+    return
+  }
+  if (record.usage.outputTokens > existing.usage.outputTokens) {
+    existing.usage = record.usage
+    if (existing.model === 'unknown') existing.model = record.model
+  }
+}
+
+/** One request's usage as TokenUsage (apiCalls 1); the 1h field is only set when non-zero. */
+function usageToTokens(u: RequestUsage): TokenUsage {
+  const tokens: TokenUsage = {
+    inputTokens: u.inputTokens,
+    outputTokens: u.outputTokens,
+    cacheReadInputTokens: u.cacheReadInputTokens,
+    cacheCreationInputTokens: u.cacheCreationInputTokens,
     apiCalls: 1,
   }
-  const oneHour = u.cache_creation?.ephemeral_1h_input_tokens ?? 0
-  if (oneHour) tokens.cacheCreation1hInputTokens = oneHour
+  if (u.cacheCreation1hInputTokens) tokens.cacheCreation1hInputTokens = u.cacheCreation1hInputTokens
   return tokens
+}
+
+/** Convert raw API usage to TokenUsage; the 1h field is only set when non-zero. */
+function toTokenUsage(u: RawUsage): TokenUsage {
+  return usageToTokens(toRequestUsage(u))
+}
+
+/** Sum of all records; apiCalls = record count (absent when empty). */
+export function sumRequestTokens(records: RequestRecord[]): TokenUsage {
+  const total = createEmptyTokenUsage()
+  for (const r of records) addTokens(total, usageToTokens(r.usage))
+  return total
+}
+
+/** Per-model sums of records, excluding model 'unknown'. */
+export function sumRequestTokensByModel(records: RequestRecord[]): Record<string, TokenUsage> {
+  const byModel: Record<string, TokenUsage> = {}
+  for (const r of records) {
+    if (r.model === 'unknown') continue
+    addTokens((byModel[r.model] ??= createEmptyTokenUsage()), usageToTokens(r.usage))
+  }
+  return byModel
 }
 
 function addTokens(target: TokenUsage, source: TokenUsage): void {
@@ -827,68 +892,20 @@ function addTokens(target: TokenUsage, source: TokenUsage): void {
   if (source.apiCalls) target.apiCalls = (target.apiCalls ?? 0) + source.apiCalls
 }
 
-export function subtractTokens(target: TokenUsage, source: TokenUsage): void {
-  target.inputTokens -= source.inputTokens
-  target.outputTokens -= source.outputTokens
-  target.cacheReadInputTokens -= source.cacheReadInputTokens
-  target.cacheCreationInputTokens -= source.cacheCreationInputTokens
-  if (source.cacheCreation1hInputTokens) {
-    target.cacheCreation1hInputTokens =
-      (target.cacheCreation1hInputTokens ?? 0) - source.cacheCreation1hInputTokens
-  }
-  if (source.apiCalls) target.apiCalls = (target.apiCalls ?? 0) - source.apiCalls
-}
-
 /**
- * Merge subagent detail data into an agent invocation with double-count prevention.
+ * Merge subagent detail data into an agent invocation.
  *
  * - Always sets skills from subagent detail (most complete source).
- * - If subagent has tokens AND progress tokens were already counted:
- *   subtract progress tokens from session totals first, then add subagent tokens.
- * - If subagent has tokens but NO progress tokens: just add to totals.
+ * - Uses subagent file tokens when present; otherwise keeps progress tokens.
  * - Merges tool calls, model, totalToolUseCount.
+ * Session totals are not touched here: they come from the request ledger.
  */
-function mergeSubagentData(
-  agent: AgentInvocation,
-  detail: SubagentDetail,
-  progressTokens: TokenUsage | undefined,
-  totalTokens: TokenUsage,
-  tokensByModel: Record<string, TokenUsage>,
-): void {
+function mergeSubagentData(agent: AgentInvocation, detail: SubagentDetail): void {
   // Always set skills from subagent JSONL (most complete source)
   agent.skills = detail.skills
 
-  // Token merge with double-count prevention
   if (detail.tokens.inputTokens > 0 || detail.tokens.outputTokens > 0) {
-    if (progressTokens) {
-      // Progress tokens were already added to session totals — replace them
-      // Subtract the progress tokens that were previously added
-      subtractTokens(totalTokens, progressTokens)
-
-      // If progress tokens were tracked per-model, subtract from the old model.
-      // agent.model was set from agentProgressModel (same model used when adding
-      // progress tokens to tokensByModel), so the key is guaranteed to match.
-      const progressModel = agent.model
-      if (progressModel && tokensByModel[progressModel]) {
-        subtractTokens(tokensByModel[progressModel], progressTokens)
-      }
-    }
-
-    // Set agent-level tokens from the more accurate subagent JSONL
     agent.tokens = detail.tokens
-
-    // Add subagent tokens to session-level totals
-    addTokens(totalTokens, detail.tokens)
-
-    // Add to per-model tracking
-    if (detail.model) {
-      const existing = tokensByModel[detail.model] ?? createEmptyTokenUsage()
-      addTokens(existing, detail.tokens)
-      tokensByModel[detail.model] = existing
-    }
-  } else if (!agent.tokens && progressTokens) {
-    // Subagent JSONL has no tokens — keep progress tokens as-is
-    agent.tokens = progressTokens
   }
 
   // Merge tool calls (prefer subagent detail, fallback to progress)

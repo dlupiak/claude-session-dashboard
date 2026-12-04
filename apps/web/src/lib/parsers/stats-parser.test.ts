@@ -1,5 +1,29 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { StatsCache } from './types'
+import type { SessionDetail, StatsCache } from './types'
+
+/** RequestRecord[] matching an aggregate tokensByModel: apiCalls records per model (first carries all usage). */
+function requestsFromTokens(
+  prefix: string,
+  tokensByModel: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; cacheCreation1hInputTokens?: number; apiCalls?: number }>,
+) {
+  return Object.entries(tokensByModel).flatMap(([model, u]) =>
+    Array.from({ length: u.apiCalls ?? 1 }, (_, i) => {
+      const first = i === 0
+      const c1h = first ? (u.cacheCreation1hInputTokens ?? 0) : 0
+      const cc = first ? u.cacheCreationInputTokens : 0
+      return {
+        requestId: `${prefix}-${model}-${i}`, timestamp: '2026-01-01T00:00:00Z', model, source: 'main' as const,
+        usage: {
+          inputTokens: first ? u.inputTokens : 0, outputTokens: first ? u.outputTokens : 0,
+          cacheReadInputTokens: first ? u.cacheReadInputTokens : 0, cacheCreationInputTokens: cc,
+          cacheCreation5mInputTokens: cc - c1h, cacheCreation1hInputTokens: c1h,
+          webSearchRequests: 0, webFetchRequests: 0,
+        },
+      }
+    }),
+  )
+}
+
 
 // vi.mock is hoisted — define all mocks inline, no variable references
 
@@ -272,6 +296,7 @@ describe('parseStats', () => {
         ],
         totalTokens: { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
         tokensByModel: {},
+        requests: [],
         toolFrequency: { Bash: 2 },
         errors: [],
         models: ['claude-opus-4-6'],
@@ -324,6 +349,7 @@ describe('parseStats', () => {
         turns: [{ uuid: 't1', type: 'user', timestamp: now, toolCalls: [] }],
         totalTokens: usage,
         tokensByModel: { 'claude-opus-5-5': usage },
+        requests: requestsFromTokens('s1', { 'claude-opus-5-5': usage }),
         toolFrequency: {}, errors: [], models: ['claude-opus-5-5'],
         agents: [], skills: [], tasks: [], contextWindow: null,
       })
@@ -807,7 +833,7 @@ describe('apiCalls and dailyModelUsage', () => {
     return {
       sessionId, projectPath: '/proj', projectName: 'proj', branch: null, isInteractive: true,
       turns: [], totalTokens: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
-      tokensByModel, toolFrequency: {}, errors: [], models: [],
+      tokensByModel, requests: requestsFromTokens(sessionId, tokensByModel), toolFrequency: {}, errors: [], models: [],
       agents: [], skills: [], tasks: [], contextWindow: null,
     }
   }
@@ -1017,6 +1043,13 @@ describe('cross-session requestId dedup', () => {
     return {
       sessionId, projectPath: '/proj', projectName: 'proj', branch: null, isInteractive: true,
       turns, totalTokens: { ...total }, tokensByModel: { [M]: { ...total } },
+      requests: requests.map(([requestId, n]) => ({
+        requestId, timestamp: '', model: M, source: 'main' as const,
+        usage: {
+          inputTokens: n, outputTokens: n, cacheReadInputTokens: n, cacheCreationInputTokens: n,
+          cacheCreation5mInputTokens: 0, cacheCreation1hInputTokens: n, webSearchRequests: 0, webFetchRequests: 0,
+        },
+      })),
       toolFrequency: {}, errors: [], models: [M], agents: [], skills: [], tasks: [], contextWindow: null,
     }
   }
@@ -1090,5 +1123,32 @@ describe('cross-session requestId dedup', () => {
     const today = later.split('T')[0]
     const todayUsage = result!.dailyModelUsage!.find((d) => d.date === today)!
     expect(todayUsage.usageByModel[M].apiCalls).toBe(2)
+  })
+})
+
+describe('dedupedTokensByModel with subagent request records', () => {
+  const M = 'claude-opus-5-5'
+  const usage = (n: number) => ({
+    inputTokens: n, outputTokens: n, cacheReadInputTokens: n, cacheCreationInputTokens: n,
+    cacheCreation5mInputTokens: n, cacheCreation1hInputTokens: 0, webSearchRequests: 0, webFetchRequests: 0,
+  })
+  const rec = (requestId: string, n: number, source: 'main' | 'subagent') => ({
+    requestId, timestamp: '2026-01-01T10:00:00Z', model: M, source,
+    ...(source === 'subagent' ? { agentId: 'a1' } : {}), usage: usage(n),
+  })
+
+  it('counts a request id shared by forked sessions subagent records once', async () => {
+    const { dedupedTokensByModel } = await import('./stats-parser')
+    const mk = (requests: ReturnType<typeof rec>[]) =>
+      ({ turns: [], tokensByModel: {}, requests }) as unknown as SessionDetail
+    const orig = mk([rec('m1', 1, 'main'), rec('s1', 10, 'subagent'), rec('s2', 20, 'subagent')])
+    const fork = mk([rec('s1', 10, 'subagent'), rec('s2', 20, 'subagent'), rec('s3', 5, 'subagent')])
+    const seen = new Set<string>()
+
+    expect(dedupedTokensByModel(orig, seen)[M].outputTokens).toBe(31)
+    const second = dedupedTokensByModel(fork, seen)
+    expect(second[M].outputTokens).toBe(5)
+    expect(second[M].apiCalls).toBe(1)
+    expect(seen).toEqual(new Set(['m1', 's1', 's2', 's3']))
   })
 })

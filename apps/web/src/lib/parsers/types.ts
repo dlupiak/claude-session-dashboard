@@ -116,6 +116,46 @@ export interface ContextWindowData {
   snapshots: ContextWindowSnapshot[]
 }
 
+/*
+ * Request ledger: one entry per distinct API request; add optional fields, never rename or remove.
+ * This is a stable contract that later work builds on.
+ */
+
+export interface RequestUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadInputTokens: number
+  /** All cache-write tokens (5m + 1h). */
+  cacheCreationInputTokens: number
+  /** usage.cache_creation.ephemeral_5m_input_tokens; when the split is missing: cacheCreationInputTokens - cacheCreation1hInputTokens. */
+  cacheCreation5mInputTokens: number
+  /** usage.cache_creation.ephemeral_1h_input_tokens; 0 when missing. */
+  cacheCreation1hInputTokens: number
+  /** usage.server_tool_use.web_search_requests; 0 when missing. */
+  webSearchRequests: number
+  /** usage.server_tool_use.web_fetch_requests; 0 when missing. */
+  webFetchRequests: number
+  /** usage.speed ('standard' | 'fast'); absent when not recorded. */
+  speed?: string
+  /** usage.service_tier; absent when not recorded. */
+  serviceTier?: string
+  /** usage.inference_geo (e.g. 'global', 'us', 'not_available'); absent when not recorded. */
+  inferenceGeo?: string
+}
+
+export interface RequestRecord {
+  /** API request id. Fallback when a line has none: message.id, else `line:<file>:<lineNo>` (never merged). */
+  requestId: string
+  /** ISO timestamp of the first transcript line seen for this request. */
+  timestamp: string
+  /** Model id; 'unknown' for legacy progress lines without one. Never '<synthetic>'. */
+  model: string
+  source: 'main' | 'subagent'
+  /** Subagent id (agent-<id>.jsonl, or progress data.agentId) when source is 'subagent'. */
+  agentId?: string
+  usage: RequestUsage
+}
+
 export interface SessionDetail {
   sessionId: string
   projectPath: string
@@ -133,6 +173,8 @@ export interface SessionDetail {
   skills: SkillInvocation[]
   tasks: TaskItem[]
   contextWindow: ContextWindowData | null
+  /** Distinct requests from main and subagent transcripts, sorted by timestamp; tokensByModel and totalTokens are derived from it. */
+  requests: RequestRecord[]
 }
 
 export interface SessionError {
@@ -248,6 +290,7 @@ export interface RawJsonlMessage {
   /** 2.1.x+: how the session was started (`cli`, `claude-desktop`, `sdk-ts`, ...) */
   entrypoint?: string
   message?: {
+    id?: string
     model?: string
     role?: string
     content?: Array<{
@@ -268,6 +311,10 @@ export interface RawJsonlMessage {
       cache_read_input_tokens?: number
       cache_creation_input_tokens?: number
       cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
+      server_tool_use?: { web_search_requests?: number; web_fetch_requests?: number }
+      speed?: string
+      service_tier?: string
+      inference_geo?: string
     }
     stop_reason?: string
   }
@@ -277,6 +324,7 @@ export interface RawJsonlMessage {
     message?: {
       type?: string
       message?: {
+        id?: string
         model?: string
         // eslint-disable-next-line @typescript-eslint/no-explicit-any -- raw JSONL content has arbitrary shape
         content?: Array<{ type: string; name?: string; id?: string; input?: Record<string, any> }>
@@ -286,6 +334,10 @@ export interface RawJsonlMessage {
           cache_read_input_tokens?: number
           cache_creation_input_tokens?: number
           cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
+          server_tool_use?: { web_search_requests?: number; web_fetch_requests?: number }
+          speed?: string
+          service_tier?: string
+          inference_geo?: string
         }
       }
     }

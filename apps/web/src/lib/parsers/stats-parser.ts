@@ -7,7 +7,7 @@ import type { DailyModelUsage, ModelUsage, SessionDetail, SessionSummary, TokenU
 
 type ModelUsageEntry = ModelUsage[string]
 import { scanAllSessionsWithPaths, type SessionSummaryWithPath } from '@/lib/scanner/session-scanner'
-import { parseDetail, subtractTokens } from '@/lib/parsers/session-parser'
+import { parseDetail, sumRequestTokensByModel } from '@/lib/parsers/session-parser'
 
 let cachedStats: { mtimeMs: number; data: StatsCache } | null = null
 
@@ -62,24 +62,9 @@ function addDailyModelUsage(
  * so cross-session aggregates must count each requestId once. Adds new ids to `seen`.
  */
 export function dedupedTokensByModel(detail: SessionDetail, seen: Set<string>): Record<string, TokenUsage> {
-  const result: Record<string, TokenUsage> = {}
-  for (const [model, usage] of Object.entries(detail.tokensByModel)) result[model] = { ...usage }
-  const sessionIds = new Set<string>()
-  for (const turn of detail.turns) {
-    if (!turn.requestId || !turn.tokens) continue
-    if (seen.has(turn.requestId)) {
-      if (turn.model && result[turn.model]) subtractTokens(result[turn.model], turn.tokens)
-    } else {
-      sessionIds.add(turn.requestId)
-    }
-  }
-  for (const id of sessionIds) seen.add(id)
-  for (const [model, u] of Object.entries(result)) {
-    if (!u.apiCalls && !u.inputTokens && !u.outputTokens && !u.cacheReadInputTokens && !u.cacheCreationInputTokens) {
-      delete result[model]
-    }
-  }
-  return result
+  const fresh = detail.requests.filter((r) => !seen.has(r.requestId))
+  for (const r of detail.requests) seen.add(r.requestId)
+  return sumRequestTokensByModel(fresh)
 }
 
 /** Sessions in startedAt order so the earliest session owns a shared requestId. */
