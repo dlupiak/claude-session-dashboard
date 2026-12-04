@@ -9,7 +9,6 @@ import {
   extractSessionId,
   getProjectsDirFor,
   getStatsPathFor,
-  getHistoryPathFor,
 } from './claude-path'
 import type { DataSource } from './claude-path'
 
@@ -102,20 +101,6 @@ describe('claude-path', () => {
       vi.resetModules()
       const { getStatsPath } = await import('./claude-path')
       expect(getStatsPath()).toBe('/custom/claude/stats-cache.json')
-    })
-  })
-
-  describe('getHistoryPath', () => {
-    afterEach(() => {
-      vi.unstubAllEnvs()
-      vi.resetModules()
-    })
-
-    it('returns history.jsonl path under claude dir', async () => {
-      vi.stubEnv('CLAUDE_HOME', '/custom/claude')
-      vi.resetModules()
-      const { getHistoryPath } = await import('./claude-path')
-      expect(getHistoryPath()).toBe('/custom/claude/history.jsonl')
     })
   })
 
@@ -286,10 +271,6 @@ describe('claude-path', () => {
 
     it('getStatsPathFor returns stats-cache.json path', () => {
       expect(getStatsPathFor(mockSource)).toBe('/home/user/.claude/stats-cache.json')
-    })
-
-    it('getHistoryPathFor returns history.jsonl path', () => {
-      expect(getHistoryPathFor(mockSource)).toBe('/home/user/.claude/history.jsonl')
     })
   })
 
