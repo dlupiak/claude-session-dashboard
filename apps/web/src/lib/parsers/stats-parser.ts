@@ -3,7 +3,9 @@ import { getStatsPath, getStatsPathFor, getDataSources } from '../utils/claude-p
 import type { DataSource } from '../utils/claude-path'
 import { readDiskCache, writeDiskCache } from '../cache/disk-cache'
 import { StatsCacheSchema, type StatsCache } from './types'
-import type { SessionDetail, SessionSummary } from './types'
+import type { DailyModelUsage, ModelUsage, SessionDetail, SessionSummary, TokenUsage } from './types'
+
+type ModelUsageEntry = ModelUsage[string]
 import { scanAllSessionsWithPaths, type SessionSummaryWithPath } from '@/lib/scanner/session-scanner'
 import { parseDetail } from '@/lib/parsers/session-parser'
 
@@ -19,6 +21,45 @@ function getTodayDateString(): string {
 
 function extractDateString(isoOrDate: string): string {
   return isoOrDate.split('T')[0]
+}
+
+function emptyModelUsage(): ModelUsageEntry {
+  return { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, apiCalls: 0 }
+}
+
+/** Sum tokens into target. apiCalls stays known only if every contributor has it. */
+function addModelUsage(target: ModelUsageEntry, source: TokenUsage | ModelUsageEntry): void {
+  target.inputTokens += source.inputTokens
+  target.outputTokens += source.outputTokens
+  target.cacheReadInputTokens += source.cacheReadInputTokens
+  target.cacheCreationInputTokens += source.cacheCreationInputTokens
+  if (source.cacheCreation1hInputTokens) {
+    target.cacheCreation1hInputTokens =
+      (target.cacheCreation1hInputTokens ?? 0) + source.cacheCreation1hInputTokens
+  }
+  target.apiCalls =
+    target.apiCalls === undefined || source.apiCalls === undefined
+      ? undefined
+      : target.apiCalls + source.apiCalls
+}
+
+/** Add a model → usage record into the per-date accumulator. */
+function addDailyModelUsage(
+  daily: Map<string, Record<string, ModelUsageEntry>>,
+  date: string,
+  usageByModel: Record<string, TokenUsage | ModelUsageEntry>,
+): void {
+  const day = daily.get(date) ?? {}
+  for (const [model, usage] of Object.entries(usageByModel)) {
+    addModelUsage((day[model] ??= emptyModelUsage()), usage)
+  }
+  daily.set(date, day)
+}
+
+function toDailyModelUsageArray(daily: Map<string, Record<string, ModelUsageEntry>>): DailyModelUsage[] {
+  return Array.from(daily.entries())
+    .map(([date, usageByModel]) => ({ date, usageByModel }))
+    .sort((a, b) => (a.date < b.date ? -1 : 1))
 }
 
 export async function parseStats(): Promise<StatsCache | null> {
@@ -233,13 +274,15 @@ async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
   const hourCounts: Record<string, number> = { ...stats.hourCounts }
 
   // Deep copy existing modelUsage for enrichment
-  const modelUsage: Record<string, {
-    inputTokens: number; outputTokens: number
-    cacheReadInputTokens: number; cacheCreationInputTokens: number
-    cacheCreation1hInputTokens?: number
-  }> = {}
+  const modelUsage: Record<string, ModelUsageEntry> = {}
   for (const [model, usage] of Object.entries(stats.modelUsage)) {
     modelUsage[model] = { ...usage }
+  }
+
+  // Per-day per-model usage, seeded from any existing entries
+  const dailyUsageMap = new Map<string, Record<string, ModelUsageEntry>>()
+  for (const entry of stats.dailyModelUsage ?? []) {
+    addDailyModelUsage(dailyUsageMap, entry.date, entry.usageByModel)
   }
 
   // Track new totals
@@ -272,20 +315,9 @@ async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
 
       // Update aggregate modelUsage with per-category breakdown
       for (const [model, usage] of Object.entries(detail.tokensByModel)) {
-        const existing = modelUsage[model] ?? {
-          inputTokens: 0, outputTokens: 0,
-          cacheReadInputTokens: 0, cacheCreationInputTokens: 0,
-        }
-        existing.inputTokens += usage.inputTokens
-        existing.outputTokens += usage.outputTokens
-        existing.cacheReadInputTokens += usage.cacheReadInputTokens
-        existing.cacheCreationInputTokens += usage.cacheCreationInputTokens
-        if (usage.cacheCreation1hInputTokens) {
-          existing.cacheCreation1hInputTokens =
-            (existing.cacheCreation1hInputTokens ?? 0) + usage.cacheCreation1hInputTokens
-        }
-        modelUsage[model] = existing
+        addModelUsage((modelUsage[model] ??= emptyModelUsage()), usage)
       }
+      addDailyModelUsage(dailyUsageMap, date, detail.tokensByModel)
 
       additionalMessages += detail.turns.length
     } else {
@@ -333,6 +365,7 @@ async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
     ...stats,
     dailyActivity,
     dailyModelTokens,
+    dailyModelUsage: toDailyModelUsageArray(dailyUsageMap),
     modelUsage,
     totalSessions: existingSessionCount + additionalSessions,
     totalMessages: stats.totalMessages + additionalMessages,
@@ -395,26 +428,11 @@ export function mergeStatsCaches(caches: StatsCache[]): StatsCache | null {
     .sort((a, b) => (a.date < b.date ? -1 : 1))
 
   // Sum modelUsage by model (including optional fields)
-  const modelUsage: Record<string, {
-    inputTokens: number; outputTokens: number
-    cacheReadInputTokens: number; cacheCreationInputTokens: number
-    cacheCreation1hInputTokens?: number
-    webSearchRequests?: number; costUSD?: number
-  }> = {}
+  const modelUsage: Record<string, ModelUsageEntry> = {}
   for (const cache of caches) {
     for (const [model, usage] of Object.entries(cache.modelUsage)) {
-      const existing = modelUsage[model] ?? {
-        inputTokens: 0, outputTokens: 0,
-        cacheReadInputTokens: 0, cacheCreationInputTokens: 0,
-      }
-      existing.inputTokens += usage.inputTokens
-      existing.outputTokens += usage.outputTokens
-      existing.cacheReadInputTokens += usage.cacheReadInputTokens
-      existing.cacheCreationInputTokens += usage.cacheCreationInputTokens
-      if (usage.cacheCreation1hInputTokens) {
-        existing.cacheCreation1hInputTokens =
-          (existing.cacheCreation1hInputTokens ?? 0) + usage.cacheCreation1hInputTokens
-      }
+      const existing = modelUsage[model] ?? emptyModelUsage()
+      addModelUsage(existing, usage)
       if (usage.webSearchRequests !== undefined) {
         existing.webSearchRequests = (existing.webSearchRequests ?? 0) + usage.webSearchRequests
       }
@@ -424,6 +442,15 @@ export function mergeStatsCaches(caches: StatsCache[]): StatsCache | null {
       modelUsage[model] = existing
     }
   }
+
+  // Sum dailyModelUsage by date+model (emitted only if any source has it)
+  const dailyUsageMap = new Map<string, Record<string, ModelUsageEntry>>()
+  for (const cache of caches) {
+    for (const entry of cache.dailyModelUsage ?? []) {
+      addDailyModelUsage(dailyUsageMap, entry.date, entry.usageByModel)
+    }
+  }
+  const hasDailyModelUsage = caches.some((c) => c.dailyModelUsage !== undefined)
 
   // Sum hourCounts
   const hourCounts: Record<string, number> = {}
@@ -485,6 +512,7 @@ export function mergeStatsCaches(caches: StatsCache[]): StatsCache | null {
     firstSessionDate,
     hourCounts,
     ...(totalSpeculationTimeSavedMs !== undefined ? { totalSpeculationTimeSavedMs } : {}),
+    ...(hasDailyModelUsage ? { dailyModelUsage: toDailyModelUsageArray(dailyUsageMap) } : {}),
   }
 }
 
@@ -502,11 +530,8 @@ async function computeStatsFromSessions(): Promise<StatsCache | null> {
     // Group by date and aggregate
     const activityMap = new Map<string, { messageCount: number; sessionCount: number; toolCallCount: number }>()
     const modelTokensMap = new Map<string, Record<string, number>>()
-    const modelUsage: Record<string, {
-      inputTokens: number; outputTokens: number
-      cacheReadInputTokens: number; cacheCreationInputTokens: number
-      cacheCreation1hInputTokens?: number
-    }> = {}
+    const modelUsage: Record<string, ModelUsageEntry> = {}
+    const dailyUsageMap = new Map<string, Record<string, ModelUsageEntry>>()
     const hourCounts: Record<string, number> = {}
     let totalMessages = 0
     let longestSession = { sessionId: '', duration: 0, messageCount: 0, timestamp: '' }
@@ -535,20 +560,9 @@ async function computeStatsFromSessions(): Promise<StatsCache | null> {
 
         // Aggregate model usage
         for (const [model, usage] of Object.entries(detail.tokensByModel)) {
-          const existing = modelUsage[model] ?? {
-            inputTokens: 0, outputTokens: 0,
-            cacheReadInputTokens: 0, cacheCreationInputTokens: 0,
-          }
-          existing.inputTokens += usage.inputTokens
-          existing.outputTokens += usage.outputTokens
-          existing.cacheReadInputTokens += usage.cacheReadInputTokens
-          existing.cacheCreationInputTokens += usage.cacheCreationInputTokens
-          if (usage.cacheCreation1hInputTokens) {
-            existing.cacheCreation1hInputTokens =
-              (existing.cacheCreation1hInputTokens ?? 0) + usage.cacheCreation1hInputTokens
-          }
-          modelUsage[model] = existing
+          addModelUsage((modelUsage[model] ??= emptyModelUsage()), usage)
         }
+        addDailyModelUsage(dailyUsageMap, d, detail.tokensByModel)
       } else {
         // Fallback: use summary data if parseDetail() failed
         cur.messageCount += s.messageCount
@@ -587,6 +601,7 @@ async function computeStatsFromSessions(): Promise<StatsCache | null> {
       lastComputedDate: new Date().toISOString(),
       dailyActivity,
       dailyModelTokens,
+      dailyModelUsage: toDailyModelUsageArray(dailyUsageMap),
       modelUsage,
       totalSessions: summaries.length,
       totalMessages,

@@ -1142,6 +1142,78 @@ describe('parseSubagentSkills', () => {
       expect(result.agents[0].skills).toEqual([])
     })
   })
+
+  describe('apiCalls counting', () => {
+    const usage = {
+      input_tokens: 100,
+      output_tokens: 10,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+    }
+
+    function assistantWithUsage(requestId: string, model: string): string {
+      return JSON.stringify({
+        type: 'assistant',
+        timestamp: '2026-01-01T10:02:00Z',
+        requestId,
+        message: { model, usage, content: [{ type: 'text', text: 'x' }] },
+      })
+    }
+
+    it('counts one API call per distinct requestId per model', async () => {
+      const sessionPath = createSessionJSONL([
+        assistantWithUsage('req-a', 'claude-opus-5-5'),
+        assistantWithUsage('req-b', 'claude-opus-5-5'),
+      ])
+      const result = await parseDetail(sessionPath, 'test-session', '/test', 'test-project')
+      expect(result.tokensByModel['claude-opus-5-5'].apiCalls).toBe(2)
+    })
+
+    it('counts a duplicated requestId once', async () => {
+      const sessionPath = createSessionJSONL([
+        assistantWithUsage('req-a', 'claude-opus-5-5'),
+        assistantWithUsage('req-a', 'claude-opus-5-5'),
+      ])
+      const result = await parseDetail(sessionPath, 'test-session', '/test', 'test-project')
+      expect(result.tokensByModel['claude-opus-5-5'].apiCalls).toBe(1)
+    })
+
+    it('adds subagent JSONL requests to the subagent model', async () => {
+      const sessionPath = createSessionJSONL(makeSessionWithAgent('agent-calls'))
+      createSubagentFile(sessionPath, 'agent-calls', [
+        assistantWithUsage('sub-1', 'claude-haiku-4-5'),
+        assistantWithUsage('sub-2', 'claude-haiku-4-5'),
+      ])
+      const result = await parseDetail(sessionPath, 'test-session', '/test', 'test-project')
+      expect(result.tokensByModel['claude-haiku-4-5'].apiCalls).toBe(2)
+    })
+
+    it('does not double-count when progress tokens are replaced by subagent JSONL', async () => {
+      const progress = (requestId: string): string =>
+        JSON.stringify({
+          type: 'progress',
+          timestamp: '2026-01-01T10:01:00Z',
+          parentToolUseID: 'task1',
+          requestId,
+          data: {
+            agentId: 'agent-replace',
+            message: { message: { model: 'claude-haiku-4-5', usage } },
+          },
+        })
+      const sessionPath = createSessionJSONL([
+        ...makeSessionWithAgent('agent-replace'),
+        progress('prog-1'),
+        progress('prog-2'),
+      ])
+      createSubagentFile(sessionPath, 'agent-replace', [
+        assistantWithUsage('sub-1', 'claude-haiku-4-5'),
+        assistantWithUsage('sub-2', 'claude-haiku-4-5'),
+      ])
+      const result = await parseDetail(sessionPath, 'test-session', '/test', 'test-project')
+      expect(result.tokensByModel['claude-haiku-4-5'].apiCalls).toBe(2)
+      expect(result.tokensByModel['claude-haiku-4-5'].inputTokens).toBe(200)
+    })
+  })
 })
 
 describe('current Claude Code format compatibility', () => {

@@ -58,6 +58,8 @@ export interface TokenUsage {
   cacheCreationInputTokens: number
   /** Subset of cacheCreationInputTokens written with 1h TTL (billed at 2x base input). Absent = 0. */
   cacheCreation1hInputTokens?: number
+  /** Number of distinct API requests (deduped by requestId). Absent = unknown. */
+  apiCalls?: number
 }
 
 export interface AgentInvocation {
@@ -164,8 +166,21 @@ export const ModelUsageSchema = z.record(
     cacheCreation1hInputTokens: z.number().optional(),
     webSearchRequests: z.number().optional(),
     costUSD: z.number().optional(),
+    /** Distinct API requests (dashboard-derived; absent = unknown) */
+    apiCalls: z.number().optional(),
   }),
 )
+
+/**
+ * Per-day per-model token split. Only populated for days derived from session
+ * JSONL; days covered solely by Claude Code's stats-cache.json have no per-type
+ * split. May therefore be partial relative to `modelUsage` — consumers must not
+ * assume its totals match.
+ */
+export const DailyModelUsageSchema = z.object({
+  date: z.string(),
+  usageByModel: ModelUsageSchema,
+})
 
 export const LongestSessionSchema = z.object({
   sessionId: z.string(),
@@ -186,12 +201,18 @@ export const StatsCacheSchema = z.object({
   firstSessionDate: z.string(),
   hourCounts: z.record(z.string(), z.number()),
   totalSpeculationTimeSavedMs: z.number().optional(),
+  /**
+   * Per-day per-model token split (dashboard-derived, JSONL days only).
+   * Partial relative to `modelUsage` — totals are not guaranteed to match.
+   */
+  dailyModelUsage: z.array(DailyModelUsageSchema).optional(),
 })
 
 export type StatsCache = z.infer<typeof StatsCacheSchema>
 export type DailyActivity = z.infer<typeof DailyActivitySchema>
 export type DailyModelTokens = z.infer<typeof DailyModelTokensSchema>
 export type ModelUsage = z.infer<typeof ModelUsageSchema>
+export type DailyModelUsage = z.infer<typeof DailyModelUsageSchema>
 
 // --- History (from ~/.claude/history.jsonl) ---
 

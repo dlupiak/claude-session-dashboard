@@ -807,6 +807,7 @@ function toTokenUsage(u: RawUsage): TokenUsage {
     outputTokens: u.output_tokens ?? 0,
     cacheReadInputTokens: u.cache_read_input_tokens ?? 0,
     cacheCreationInputTokens: u.cache_creation_input_tokens ?? 0,
+    apiCalls: 1,
   }
   const oneHour = u.cache_creation?.ephemeral_1h_input_tokens ?? 0
   if (oneHour) tokens.cacheCreation1hInputTokens = oneHour
@@ -822,6 +823,7 @@ function addTokens(target: TokenUsage, source: TokenUsage): void {
     target.cacheCreation1hInputTokens =
       (target.cacheCreation1hInputTokens ?? 0) + source.cacheCreation1hInputTokens
   }
+  if (source.apiCalls) target.apiCalls = (target.apiCalls ?? 0) + source.apiCalls
 }
 
 function subtractTokens(target: TokenUsage, source: TokenUsage): void {
@@ -833,6 +835,7 @@ function subtractTokens(target: TokenUsage, source: TokenUsage): void {
     target.cacheCreation1hInputTokens =
       (target.cacheCreation1hInputTokens ?? 0) - source.cacheCreation1hInputTokens
   }
+  if (source.apiCalls) target.apiCalls = (target.apiCalls ?? 0) - source.apiCalls
 }
 
 /**
