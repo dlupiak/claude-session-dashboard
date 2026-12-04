@@ -42,6 +42,8 @@ export interface Turn {
   toolCalls: ToolCall[]
   tokens?: TokenUsage
   stopReason?: string
+  /** API request id (assistant turns); used to dedup requests copied across forked/resumed sessions. */
+  requestId?: string
 }
 
 export interface ToolCall {
