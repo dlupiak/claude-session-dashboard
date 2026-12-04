@@ -103,6 +103,29 @@ describe("parseDetail compactions", () => {
     ]);
     expect(detail.contextWindow?.compactions).toEqual([]);
   });
+
+  it("does not count a compact_boundary copied from a parent session", async () => {
+    const meta = { trigger: "auto", preTokens: 100, postTokens: 10 };
+    const foreign = JSON.stringify({
+      type: "system",
+      subtype: "compact_boundary",
+      timestamp: "2026-01-01T10:01:00Z",
+      sessionId: "parent-0000",
+      compactMetadata: meta,
+    });
+    const own = JSON.stringify({
+      type: "system",
+      subtype: "compact_boundary",
+      timestamp: "2026-01-01T10:02:00Z",
+      sessionId: SID,
+      compactMetadata: meta,
+    });
+    const detail = await parse([assistant("r1", 100), foreign, own]);
+    expect(detail.contextWindow?.compactions).toHaveLength(1);
+    expect(detail.contextWindow?.compactions[0].timestamp).toBe(
+      "2026-01-01T10:02:00Z",
+    );
+  });
 });
 
 describe("buildContextWindowData", () => {

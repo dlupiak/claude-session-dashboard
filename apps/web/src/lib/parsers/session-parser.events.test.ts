@@ -177,4 +177,21 @@ describe("parseDetail events", () => {
     const d = await parse([{ type: "user", timestamp: TS, message: { content: "x" } }]);
     expect(d.events).toEqual([]);
   });
+
+  it("keeps same prNumber in different repositories without prUrl as two events", async () => {
+    const pr = (prRepository: string) => ({
+      type: "pr-link",
+      timestamp: TS,
+      prNumber: 7,
+      prRepository,
+    });
+    const d = await parse([pr("o/a"), pr("o/b")]);
+    expect(d.events.filter((e) => e.kind === "pull-request")).toHaveLength(2);
+  });
+
+  it("dedups pr-links with only prNumber and no repository or url", async () => {
+    const pr = { type: "pr-link", timestamp: TS, prNumber: 7 };
+    const d = await parse([pr, pr]);
+    expect(d.events.filter((e) => e.kind === "pull-request")).toHaveLength(1);
+  });
 });

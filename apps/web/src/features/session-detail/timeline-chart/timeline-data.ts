@@ -171,7 +171,7 @@ export function buildTimelineChartData(
         label: e.label,
         ...(e.url && { url: e.url }),
         timestampMs: ms,
-        relativeX: toRelativeX(ms),
+        relativeX: Math.min(1, Math.max(0, toRelativeX(ms))),
       }
     })
     .filter((e): e is EventMarkerData => e !== null)

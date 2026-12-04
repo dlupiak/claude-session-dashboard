@@ -22,9 +22,15 @@ export function CostEstimationPanel({
   projectPath,
   claudeCodeCost,
 }: CostEstimationPanelProps) {
-  const { cost, cacheWrite1h, isLoading } = useSessionCost(ownTokensByModel ?? tokensByModel)
+  const { cost: ownCost, cacheWrite1h, isLoading } = useSessionCost(ownTokensByModel ?? tokensByModel)
   const { cost: totalCost, isLoading: isTotalLoading } = useSessionCost(tokensByModel)
   const hasInherited = ownTokensByModel !== undefined
+  // Every request inherited: own map is empty, so own cost is $0 rather than missing.
+  const cost: CostBreakdown | null =
+    ownCost ??
+    (hasInherited
+      ? { totalUSD: 0, byModel: {}, byCategory: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+      : null)
   const parentLink = parentSession && (
     <Link
       to="/sessions/$sessionId"
@@ -94,8 +100,8 @@ export function CostEstimationPanel({
           )}
           {!claudeCodeCost.sharedProcess && claudeCodeCost.totalUSD < cost.totalUSD && (
             <p className="text-amber-400/80">
-              Lower than the transcript estimate: Claude Code&apos;s figure resets when its process
-              restarts.
+              Lower than the transcript estimate; Claude Code&apos;s figure may reset when its
+              process restarts.
             </p>
           )}
         </div>

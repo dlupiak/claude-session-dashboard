@@ -33,4 +33,14 @@ describe('buildTimelineChartData eventMarkers', () => {
   it('returns [] when the events arg is omitted', () => {
     expect(buildTimelineChartData(turns, [], [], []).eventMarkers).toEqual([])
   })
+
+  it('clamps events outside the turn range to 0 and 1', () => {
+    const out: SessionEvent[] = [
+      { kind: 'compaction', timestamp: '2023-12-31T23:00:00.000Z', label: 'before' },
+      { kind: 'compaction', timestamp: '2024-01-01T01:00:00.000Z', label: 'after' },
+    ]
+    const { eventMarkers } = buildTimelineChartData(turns, [], [], [], out)
+    expect(eventMarkers.find((m) => m.label === 'before')?.relativeX).toBe(0)
+    expect(eventMarkers.find((m) => m.label === 'after')?.relativeX).toBe(1)
+  })
 })

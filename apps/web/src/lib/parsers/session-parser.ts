@@ -219,8 +219,9 @@ export async function parseDetail(
     if (originSessionId) lastForeignSessionId = originSessionId
     if (msg.type === 'cost-state') {
       const key = msg.startTime ?? 'unknown'
-      if (originSessionId) foreignStartTimes.add(key)
-      else ownCostStates.set(key, msg)
+      if (originSessionId) {
+        if (typeof msg.startTime === 'number') foreignStartTimes.add(msg.startTime)
+      } else ownCostStates.set(key, msg)
       continue
     }
     if (msg.type === 'derived-from' && !derivedFrom) {
@@ -478,7 +479,12 @@ export async function parseDetail(
       }
     }
 
-    if (msg.type === 'system' && msg.subtype === 'compact_boundary' && msg.compactMetadata) {
+    if (
+      !originSessionId &&
+      msg.type === 'system' &&
+      msg.subtype === 'compact_boundary' &&
+      msg.compactMetadata
+    ) {
       const meta = msg.compactMetadata
       compactions.push({
         timestamp: msg.timestamp ?? '',
@@ -491,7 +497,7 @@ export async function parseDetail(
 
     const event = originSessionId ? null : toSessionEvent(msg)
     if (event) {
-      const prKey = msg.type === 'pr-link' ? (msg.prUrl ?? `${msg.prRepository}#${msg.prNumber}`) : undefined
+      const prKey = msg.type === 'pr-link' ? (msg.prUrl ?? `${msg.prRepository ?? ''}#${msg.prNumber}`) : undefined
       if (!prKey || !seenPrKeys.has(prKey)) events.push(event)
       if (prKey) seenPrKeys.add(prKey)
     }

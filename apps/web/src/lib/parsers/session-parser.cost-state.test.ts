@@ -188,6 +188,15 @@ describe("parseDetail cost-state", () => {
     expect(withCost.requests).toEqual(without.requests);
     expect(withCost.turns).toEqual(without.turns);
   });
+
+  it("does not mark sharedProcess when both own and foreign cost-state lack startTime", async () => {
+    const detail = await parse([
+      assistant("r1"),
+      costState(1, undefined),
+      costState(9, undefined, { sessionId: FOREIGN }),
+    ]);
+    expect(detail.claudeCodeCost?.sharedProcess).toBe(false);
+  });
 });
 
 describe("buildClaudeCodeCost", () => {
