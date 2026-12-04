@@ -1,3 +1,4 @@
+import { toLocalDay } from '@/lib/filters/time-range'
 import { ERROR_CATEGORIES } from './error-classifier'
 import type { ErrorCategory } from './error-classifier'
 
@@ -14,9 +15,9 @@ export function aggregateErrors(
 
   for (const r of records) {
     categoryCounts.set(r.category, (categoryCounts.get(r.category) ?? 0) + 1)
-    // UTC day bucket so SSR and client render identically
-    const day = r.timestamp.slice(0, 10)
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
+    const ms = Date.parse(r.timestamp)
+    if (Number.isNaN(ms)) continue
+    const day = toLocalDay(ms)
     dayCounts.set(day, (dayCounts.get(day) ?? 0) + 1)
   }
 

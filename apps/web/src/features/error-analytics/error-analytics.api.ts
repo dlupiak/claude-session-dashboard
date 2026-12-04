@@ -4,6 +4,8 @@ import { scanAllSessionsWithPaths } from '@/lib/scanner/session-scanner'
 import type { SessionSummaryWithPath } from '@/lib/scanner/session-scanner'
 import { parseSessionErrors } from '@/lib/parsers/error-parser'
 import { discoverSubagentFiles } from '@/lib/parsers/subagent-discovery'
+import { timeRangeSchema, resolveTimeRange } from '@/lib/filters/time-range'
+import type { ResolvedTimeRange } from '@/lib/filters/time-range'
 import type { SessionError } from '@/lib/parsers/types'
 import { classifyError } from './error-classifier'
 import type { ErrorCategory } from './error-classifier'
@@ -97,9 +99,23 @@ export async function collectErrorRecords(sessions: SessionRef[]): Promise<Error
   return all.sort((a, b) => b.timestamp.localeCompare(a.timestamp))
 }
 
-export const getErrorAnalytics = createServerFn({ method: 'GET' }).handler(
-  async (): Promise<ErrorAnalyticsResult> => {
+/** Keeps errors whose timestamp falls in [startMs, endMs]; null range keeps all. */
+export function filterErrorsByRange(
+  records: ErrorRecord[],
+  range: ResolvedTimeRange | null,
+): ErrorRecord[] {
+  if (!range) return records
+  return records.filter((r) => {
+    const ms = Date.parse(r.timestamp)
+    return ms >= range.startMs && ms <= range.endMs
+  })
+}
+
+export const getErrorAnalytics = createServerFn({ method: 'GET' })
+  .validator((input: unknown) => timeRangeSchema.parse(input ?? {}))
+  .handler(async ({ data }): Promise<ErrorAnalyticsResult> => {
     const sessions = await scanAllSessionsWithPaths()
-    return { errors: await collectErrorRecords(sessions) }
-  },
-)
+    // Dedup runs over all sessions first so ownership doesn't depend on the range.
+    const errors = await collectErrorRecords(sessions)
+    return { errors: filterErrorsByRange(errors, resolveTimeRange(data)) }
+  })

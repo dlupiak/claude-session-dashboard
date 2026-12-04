@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
+import { filterErrorsByRange } from './error-analytics.api'
 
 vi.mock('@/lib/parsers/error-parser', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/parsers/error-parser')>()
@@ -149,5 +150,36 @@ describe('collectErrorRecords', () => {
     const records = await collectErrorRecords([late, early])
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ sessionId: 'sess-early', toolName: 'Grep', message: 'agent boom' })
+  })
+})
+
+describe('filterErrorsByRange', () => {
+  const rangeOf = (startMs: number, endMs: number) => ({ startMs, endMs, startDay: '', endDay: '' })
+  const at = (ms: number | string) => ({
+    timestamp: typeof ms === 'number' ? new Date(ms).toISOString() : ms,
+    sessionId: 's',
+    projectPath: '/p',
+    projectName: 'p',
+    message: 'm',
+    category: 'Other' as const,
+  })
+  const START = Date.UTC(2026, 0, 10)
+  const END = Date.UTC(2026, 0, 12)
+
+  it('keeps inclusive boundaries and drops just-outside records', () => {
+    const kept = filterErrorsByRange(
+      [at(START - 1), at(START), at(END), at(END + 1)],
+      rangeOf(START, END),
+    )
+    expect(kept.map((r) => Date.parse(r.timestamp))).toEqual([START, END])
+  })
+
+  it('keeps everything for a null range', () => {
+    const records = [at(START - 1e9), at('garbage')]
+    expect(filterErrorsByRange(records, null)).toEqual(records)
+  })
+
+  it('excludes unparsable timestamps when a range is set', () => {
+    expect(filterErrorsByRange([at('garbage'), at('')], rangeOf(START, END))).toEqual([])
   })
 })
