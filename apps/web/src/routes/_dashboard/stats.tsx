@@ -9,6 +9,8 @@ import { ContributionHeatmap } from '@/features/stats/ContributionHeatmap'
 import { TokenTrendChart } from '@/features/stats/TokenTrendChart'
 import { ModelUsageChart } from '@/features/stats/ModelUsageChart'
 import { HourlyDistribution } from '@/features/stats/HourlyDistribution'
+import { ModelDetailTable } from '@/features/stats/ModelDetailTable'
+import { buildModelBreakdown, computeCacheEfficiency } from '@/features/stats/model-breakdown'
 import { ProjectAnalytics } from '@/features/project-analytics/ProjectAnalytics'
 import { formatDuration, formatTokenCount, formatUSD } from '@/lib/utils/format'
 import {
@@ -205,6 +207,7 @@ function StatsOverview({
   const totalDurationMs =
     projectData?.projects.reduce((sum, p) => sum + p.totalDurationMs, 0) ?? 0
   const projectCount = projectData?.projects.length ?? 0
+  const cache = computeCacheEfficiency(stats)
 
   return (
     <>
@@ -240,6 +243,15 @@ function StatsOverview({
         />
       </div>
 
+      {/* Row 3 — Cache efficiency */}
+      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <StatCard
+          label="Cache Hit Ratio"
+          value={cache.hitRatio === null ? '—' : `${(cache.hitRatio * 100).toFixed(1)}%`}
+          sub={`Read ${formatTokenCount(cache.cacheReadTokens)} · Write ${formatTokenCount(cache.cacheWriteTokens)}`}
+        />
+      </div>
+
       {/* Contribution heatmap */}
       <div className="mt-6">
         <ContributionHeatmap
@@ -260,6 +272,10 @@ function StatsOverview({
       <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
         <ModelUsageChart data={stats.modelUsage} />
         <HourlyDistribution hourCounts={stats.hourCounts} />
+      </div>
+
+      <div className="mt-4">
+        <ModelDetailTable rows={buildModelBreakdown(stats)} />
       </div>
     </>
   )
