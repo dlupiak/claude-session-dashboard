@@ -29,7 +29,7 @@ export function TimeFilterBar({ showHideEmpty }: { showHideEmpty: boolean }) {
       data-testid="time-filter-bar"
       className="sticky top-0 z-10 -mx-6 -mt-6 mb-6 flex flex-wrap items-center gap-3 border-b border-gray-800 bg-gray-950/95 px-6 py-3 backdrop-blur"
     >
-      <div className="flex rounded-lg border border-gray-700 text-xs">
+      <div role="group" aria-label="Time range" className="flex rounded-lg border border-gray-700 text-xs">
         {TIME_RANGE_PRESETS.map((p, i) => {
           const active = !hasCustom && (range === p || (p === 'all' && range === undefined))
           return (
@@ -38,7 +38,7 @@ export function TimeFilterBar({ showHideEmpty }: { showHideEmpty: boolean }) {
               type="button"
               aria-pressed={active}
               onClick={() => update({ range: p })}
-              className={`px-3 py-1.5 transition-colors ${
+              className={`px-3 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-500 ${
                 active ? 'bg-gray-700 text-gray-100' : 'text-gray-400 hover:text-gray-200'
               } ${i === 0 ? 'rounded-l-lg' : ''} ${i === TIME_RANGE_PRESETS.length - 1 ? 'rounded-r-lg' : ''}`}
             >
@@ -53,8 +53,12 @@ export function TimeFilterBar({ showHideEmpty }: { showHideEmpty: boolean }) {
         <input
           type="date"
           aria-label="From date"
-          value={from ?? ''}
-          onChange={(e) => update({ from: e.target.value || undefined })}
+          key={from ?? ''}
+          defaultValue={from ?? ''}
+          onChange={(e) => {
+            if (e.currentTarget.validity.badInput) return
+            update({ from: e.currentTarget.value || undefined })
+          }}
           className={DATE_INPUT_CLASS}
         />
       </label>
@@ -63,8 +67,12 @@ export function TimeFilterBar({ showHideEmpty }: { showHideEmpty: boolean }) {
         <input
           type="date"
           aria-label="To date"
-          value={to ?? ''}
-          onChange={(e) => update({ to: e.target.value || undefined })}
+          key={to ?? ''}
+          defaultValue={to ?? ''}
+          onChange={(e) => {
+            if (e.currentTarget.validity.badInput) return
+            update({ to: e.currentTarget.value || undefined })
+          }}
           className={DATE_INPUT_CLASS}
         />
       </label>
