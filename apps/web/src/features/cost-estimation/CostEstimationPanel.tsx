@@ -22,7 +22,7 @@ export function CostEstimationPanel({
   projectPath,
   claudeCodeCost,
 }: CostEstimationPanelProps) {
-  const { cost, isLoading } = useSessionCost(ownTokensByModel ?? tokensByModel)
+  const { cost, cacheWrite1h, isLoading } = useSessionCost(ownTokensByModel ?? tokensByModel)
   const { cost: totalCost, isLoading: isTotalLoading } = useSessionCost(tokensByModel)
   const hasInherited = ownTokensByModel !== undefined
   const parentLink = parentSession && (
@@ -104,7 +104,7 @@ export function CostEstimationPanel({
       {/* Category breakdown */}
       <div className="mt-4">
         <p className="text-xs font-medium text-gray-400">By Category</p>
-        <CategoryBreakdown cost={cost} />
+        <CategoryBreakdown cost={cost} cacheWrite1h={cacheWrite1h} />
         <CostBar cost={cost} />
       </div>
 
@@ -130,12 +130,17 @@ export function CostEstimationPanel({
   )
 }
 
-function CategoryBreakdown({ cost }: { cost: CostBreakdown }) {
+function CategoryBreakdown({ cost, cacheWrite1h }: { cost: CostBreakdown; cacheWrite1h: number }) {
   const categories = [
     { label: 'Input tokens', value: cost.byCategory.input, color: 'text-brand-400' },
     { label: 'Output tokens', value: cost.byCategory.output, color: 'text-emerald-400' },
     { label: 'Cache read', value: cost.byCategory.cacheRead, color: 'text-amber-400' },
-    { label: 'Cache write', value: cost.byCategory.cacheWrite, color: 'text-purple-400' },
+    {
+      label: 'Cache write (5 min)',
+      value: cost.byCategory.cacheWrite - cacheWrite1h,
+      color: 'text-purple-400',
+    },
+    { label: 'Cache write (1 hour)', value: cacheWrite1h, color: 'text-purple-400' },
   ]
 
   return (
@@ -205,14 +210,17 @@ function ModelBreakdown({ cost }: { cost: CostBreakdown }) {
               <span className="text-[10px] text-gray-500">
                 ({pct}%)
               </span>
-              <span className="text-[10px] text-gray-600">
+              <span
+                className="text-[10px] text-gray-600"
+                title="Input, output, cache read and cache write tokens"
+              >
                 {formatTokenCount(
                   model.tokens.inputTokens +
                     model.tokens.outputTokens +
                     model.tokens.cacheReadInputTokens +
                     model.tokens.cacheCreationInputTokens,
                 )}{' '}
-                tok
+                tok incl. cache
               </span>
             </div>
           </div>

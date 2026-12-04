@@ -978,7 +978,9 @@ function addTokens(target: TokenUsage, source: TokenUsage): void {
  *
  * - Always sets skills from subagent detail (most complete source).
  * - Uses subagent file tokens when present; otherwise keeps progress tokens.
- * - Merges tool calls, model, totalToolUseCount.
+ * - Merges tool calls and totalToolUseCount.
+ * - Model: the transcript's actual model wins over the alias requested in the
+ *   Agent tool input (e.g. 'sonnet'); the alias stays only when no transcript model exists.
  * Session totals are not touched here: they come from the request ledger.
  */
 function mergeSubagentData(agent: AgentInvocation, detail: SubagentDetail): void {
@@ -1000,7 +1002,7 @@ function mergeSubagentData(agent: AgentInvocation, detail: SubagentDetail): void
   // assistant messages already track tool_use blocks. Orphan handling has its own
   // toolFrequency merge because orphan agents have no main-session dispatch.
 
-  if (!agent.model && detail.model) {
+  if (detail.model) {
     agent.model = detail.model
   }
 
