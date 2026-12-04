@@ -15,6 +15,7 @@ import type {
   ContextWindowData,
   RequestRecord,
   RequestUsage,
+  ClaudeCodeCost,
 } from './types'
 import { discoverSubagentFiles } from './subagent-discovery'
 
@@ -190,6 +191,10 @@ export async function parseDetail(
   let derivedFrom: { sessionId: string; via: string } | undefined
   let lastForeignSessionId: string | undefined
 
+  // Claude Code's own cost: last cost-state per process (startTime); foreign ones only mark shared processes
+  const ownCostStates = new Map<number | string, RawJsonlMessage>()
+  const foreignStartTimes = new Set<number | string>()
+
   const stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
   let lineNo = 0
@@ -203,6 +208,12 @@ export async function parseDetail(
 
     const originSessionId = foreignSessionId(msg, sessionId)
     if (originSessionId) lastForeignSessionId = originSessionId
+    if (msg.type === 'cost-state') {
+      const key = msg.startTime ?? 'unknown'
+      if (originSessionId) foreignStartTimes.add(key)
+      else ownCostStates.set(key, msg)
+      continue
+    }
     if (msg.type === 'derived-from' && !derivedFrom) {
       const parent = msg.sessions?.[0]
       if (typeof parent?.id === 'string' && parent.id && parent.id !== sessionId) {
@@ -580,6 +591,7 @@ export async function parseDetail(
   const parentSession =
     derivedFrom ??
     (lastForeignSessionId ? { sessionId: lastForeignSessionId, via: 'history' } : undefined)
+  const claudeCodeCost = buildClaudeCodeCost([...ownCostStates.values()], foreignStartTimes)
 
   // Build context window data
   const contextWindow = buildContextWindowData(
@@ -606,6 +618,7 @@ export async function parseDetail(
     requests,
     ...(ownTokensByModel && { ownTokensByModel }),
     ...(parentSession && { parentSession }),
+    ...(claudeCodeCost && { claudeCodeCost }),
   }
 }
 
@@ -863,6 +876,40 @@ export function foreignSessionId(msg: RawJsonlMessage, ownSessionId: string): st
   return typeof msg.sessionId === 'string' && msg.sessionId && msg.sessionId !== ownSessionId
     ? msg.sessionId
     : undefined
+}
+
+/** Sums the final cost-state record of each process (one entry per startTime in `own`); undefined when `own` is empty. */
+export function buildClaudeCodeCost(
+  own: RawJsonlMessage[],
+  foreignStartTimes: Set<number | string>,
+): ClaudeCodeCost | undefined {
+  if (own.length === 0) return undefined
+  const cost: ClaudeCodeCost = { totalUSD: 0, processCount: own.length, byModel: {}, sharedProcess: false }
+  for (const msg of own) {
+    cost.totalUSD += msg.totalCostUSD ?? 0
+    if (foreignStartTimes.has(msg.startTime ?? 'unknown')) cost.sharedProcess = true
+    for (const [model, u] of Object.entries(msg.modelUsage ?? {})) {
+      const m = (cost.byModel[model] ??= {
+        costUSD: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        cacheReadInputTokens: 0,
+        cacheCreation5mInputTokens: 0,
+        cacheCreation1hInputTokens: 0,
+        webSearchRequests: 0,
+      })
+      m.costUSD += u.costUSD ?? 0
+      m.inputTokens += u.inputTokens ?? 0
+      m.outputTokens += u.outputTokens ?? 0
+      m.thinkingTokens += u.thinkingTokens ?? 0
+      m.cacheReadInputTokens += u.cacheReadInputTokens ?? 0
+      m.cacheCreation5mInputTokens += u.cacheCreationEphemeral5mInputTokens ?? 0
+      m.cacheCreation1hInputTokens += u.cacheCreationEphemeral1hInputTokens ?? 0
+      m.webSearchRequests += u.webSearchRequests ?? 0
+    }
+  }
+  return cost
 }
 
 /** First line creates the record; a later line replaces usage only when its output_tokens is strictly larger. */

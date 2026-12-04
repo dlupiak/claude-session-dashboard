@@ -184,6 +184,30 @@ export interface SessionDetail {
    * (via = its `via`, e.g. 'launch' | 'compact'), else the sessionId of the last copied history line (via 'history').
    */
   parentSession?: { sessionId: string; via: string }
+  /** Claude Code's own reported cost; absent when the transcript has no own cost-state record. */
+  claudeCodeCost?: ClaudeCodeCost
+}
+
+/** Claude Code's own cost (`cost-state` records): last record per process, summed over processes. */
+export interface ClaudeCodeCost {
+  totalUSD: number
+  /** Number of Claude Code processes (distinct startTime) that wrote this session's records. */
+  processCount: number
+  byModel: Record<
+    string,
+    {
+      costUSD: number
+      inputTokens: number
+      outputTokens: number
+      thinkingTokens: number
+      cacheReadInputTokens: number
+      cacheCreation5mInputTokens: number
+      cacheCreation1hInputTokens: number
+      webSearchRequests: number
+    }
+  >
+  /** A process that wrote this session's figure also ran another session (copied cost-state with the same startTime), so the figure may include that session's cost. */
+  sharedProcess: boolean
 }
 
 export interface SessionError {
@@ -288,7 +312,7 @@ export interface HistoryEntry {
  *              agentId still appears in tool_result text and toolUseResult.
  */
 export interface RawJsonlMessage {
-  type: 'user' | 'assistant' | 'system' | 'progress' | 'file-history-snapshot' | 'derived-from'
+  type: 'user' | 'assistant' | 'system' | 'progress' | 'file-history-snapshot' | 'derived-from' | 'cost-state'
   uuid?: string
   parentUuid?: string
   sessionId?: string
@@ -373,4 +397,21 @@ export interface RawJsonlMessage {
   sessions?: Array<{ type?: string; id?: string; via?: string }>
   /** system api_error lines */
   error?: { message?: string; formatted?: string }
+  /** cost-state lines: cumulative cost of the Claude Code process identified by startTime */
+  totalCostUSD?: number
+  startTime?: number
+  modelUsage?: Record<
+    string,
+    {
+      inputTokens?: number
+      outputTokens?: number
+      thinkingTokens?: number
+      cacheReadInputTokens?: number
+      cacheCreationInputTokens?: number
+      cacheCreationEphemeral5mInputTokens?: number
+      cacheCreationEphemeral1hInputTokens?: number
+      webSearchRequests?: number
+      costUSD?: number
+    }
+  >
 }

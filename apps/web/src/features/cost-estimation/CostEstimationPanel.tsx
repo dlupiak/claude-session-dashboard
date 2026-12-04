@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import type { TokenUsage } from '@/lib/parsers/types'
+import type { ClaudeCodeCost, TokenUsage } from '@/lib/parsers/types'
 import { formatUSD, formatTokenCount } from '@/lib/utils/format'
 import { useSessionCost } from './useSessionCost'
 import type { CostBreakdown } from './cost-estimation.types'
@@ -11,6 +11,8 @@ interface CostEstimationPanelProps {
   parentSession?: { sessionId: string; via: string }
   /** Project search param for the parent session link. */
   projectPath?: string
+  /** Claude Code's own reported cost, shown beside (never replacing) the estimate. */
+  claudeCodeCost?: ClaudeCodeCost
 }
 
 export function CostEstimationPanel({
@@ -18,6 +20,7 @@ export function CostEstimationPanel({
   ownTokensByModel,
   parentSession,
   projectPath,
+  claudeCodeCost,
 }: CostEstimationPanelProps) {
   const { cost, isLoading } = useSessionCost(ownTokensByModel ?? tokensByModel)
   const { cost: totalCost, isLoading: isTotalLoading } = useSessionCost(tokensByModel)
@@ -75,6 +78,27 @@ export function CostEstimationPanel({
         <p className="mt-1 text-right text-[10px] text-gray-500">
           Started from session {parentLink}
         </p>
+      )}
+      {claudeCodeCost && (
+        <div className="mt-1 space-y-0.5 text-right text-[10px] text-gray-500">
+          <p>
+            Claude Code reported{' '}
+            <span className="font-mono text-gray-400">{formatUSD(claudeCodeCost.totalUSD)}</span>
+            {claudeCodeCost.processCount > 1 && ` (${claudeCodeCost.processCount} processes)`}
+          </p>
+          {claudeCodeCost.sharedProcess && (
+            <p className="text-amber-400/80">
+              This Claude Code process also ran another session; its figure may include that
+              session&apos;s cost.
+            </p>
+          )}
+          {!claudeCodeCost.sharedProcess && claudeCodeCost.totalUSD < cost.totalUSD && (
+            <p className="text-amber-400/80">
+              Lower than the transcript estimate: Claude Code&apos;s figure resets when its process
+              restarts.
+            </p>
+          )}
+        </div>
       )}
 
       {/* Category breakdown */}

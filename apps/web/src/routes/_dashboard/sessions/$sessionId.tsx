@@ -146,6 +146,7 @@ function SessionDetailPage() {
           ownTokensByModel={detail.ownTokensByModel}
           parentSession={detail.parentSession}
           projectPath={project}
+          claudeCodeCost={detail.claudeCodeCost}
         />
       </div>
 
