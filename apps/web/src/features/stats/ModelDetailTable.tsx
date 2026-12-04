@@ -3,11 +3,12 @@ import type { ModelBreakdownRow } from './model-breakdown'
 
 const NUMERIC_HEADERS = ['Output', 'Input', 'Cache Read', 'Cache Write', 'API Calls']
 
-export function ModelDetailTable({ rows }: { rows: ModelBreakdownRow[] }) {
+export function ModelDetailTable({ rows, note }: { rows: ModelBreakdownRow[]; note?: string }) {
   return (
     <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-4">
       <h3 className="text-sm font-semibold text-gray-300">Model Breakdown</h3>
       <p className="mt-1 text-xs text-gray-500">Token usage by type per model</p>
+      {note && <p className="mt-1 text-xs text-amber-400/80">{note}</p>}
 
       {rows.length === 0 ? (
         <p className="mt-4 text-xs text-gray-500">No model usage data</p>

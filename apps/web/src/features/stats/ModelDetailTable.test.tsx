@@ -35,4 +35,12 @@ describe('ModelDetailTable', () => {
     expect(container.textContent).toContain('No model usage data')
     expect(container.querySelector('table')).toBeNull()
   })
+
+  it('should render an optional coverage note', () => {
+    const { container, rerender } = render(<ModelDetailTable rows={[row]} note="Covers 2 of 3 days" />)
+    expect(container.textContent).toContain('Covers 2 of 3 days')
+
+    rerender(<ModelDetailTable rows={[row]} />)
+    expect(container.textContent).not.toContain('Covers 2 of 3 days')
+  })
 })

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { SessionSummary, StatsCache } from '@/lib/parsers/types'
 import type { ResolvedTimeRange } from '@/lib/filters/time-range'
-import { filterStatsByRange } from './stats.api'
+import { filterStatsByRange } from './stats-range'
 
 // D1: stats-cache only. D2, D3: also in dailyModelUsage. D4: outside range.
 const range: ResolvedTimeRange = {
