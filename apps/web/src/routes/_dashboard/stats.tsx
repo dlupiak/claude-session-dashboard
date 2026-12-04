@@ -3,6 +3,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
 import { statsQuery } from '@/features/stats/stats.queries'
+import type { RangedStats } from '@/features/stats/stats-range'
 import { projectAnalyticsQuery } from '@/features/project-analytics/project-analytics.queries'
 import { ActivityChart } from '@/features/stats/ActivityChart'
 import { ContributionHeatmap } from '@/features/stats/ContributionHeatmap'
@@ -22,7 +23,9 @@ import {
 } from '@/lib/utils/export-utils'
 import { ExportDropdown } from '@/components/ExportDropdown'
 import { useSessionCost } from '@/features/cost-estimation/useSessionCost'
-import type { TokenUsage, StatsCache } from '@/lib/parsers/types'
+import type { TokenUsage } from '@/lib/parsers/types'
+import { pickTimeRange } from '@/lib/filters/time-range'
+import type { TimeRangeParams } from '@/lib/filters/time-range'
 
 const statsSearchSchema = z.object({
   tab: z.enum(['overview', 'projects']).default('overview').catch('overview'),
@@ -36,9 +39,11 @@ export const Route = createFileRoute('/_dashboard/stats')({
 const EMPTY_TOKENS_BY_MODEL: Record<string, TokenUsage> = {}
 
 function StatsPage() {
-  const { tab } = Route.useSearch()
+  const search = Route.useSearch()
+  const { tab } = search
+  const timeRange = pickTimeRange(search)
   const navigate = Route.useNavigate()
-  const { data: stats, isLoading } = useQuery(statsQuery)
+  const { data: stats, isLoading } = useQuery(statsQuery(timeRange))
 
   // Convert stats.modelUsage to Record<string, TokenUsage> for cost calculation
   // All hooks must be called before any early returns
@@ -115,7 +120,7 @@ function StatsPage() {
       {/* Tab bar */}
       <div className="mt-4 flex gap-1 border-b border-gray-800">
         <button
-          onClick={() => navigate({ search: { tab: 'overview' } })}
+          onClick={() => navigate({ search: (prev) => ({ ...prev, tab: 'overview' }) })}
           className={`px-4 py-2 text-sm border-b-2 transition-colors ${
             tab === 'overview'
               ? 'border-brand-500 text-gray-100'
@@ -125,7 +130,7 @@ function StatsPage() {
           Overview
         </button>
         <button
-          onClick={() => navigate({ search: { tab: 'projects' } })}
+          onClick={() => navigate({ search: (prev) => ({ ...prev, tab: 'projects' }) })}
           className={`px-4 py-2 text-sm border-b-2 transition-colors ${
             tab === 'projects'
               ? 'border-brand-500 text-gray-100'
@@ -138,10 +143,10 @@ function StatsPage() {
 
       {/* Tab content */}
       {tab === 'overview' ? (
-        <StatsOverview stats={stats} isLoading={isLoading} cost={cost} />
+        <StatsOverview stats={stats} isLoading={isLoading} cost={cost} timeRange={timeRange} />
       ) : (
         <div className="mt-6">
-          <ProjectAnalytics />
+          <ProjectAnalytics timeRange={timeRange} />
         </div>
       )}
     </div>
@@ -152,12 +157,14 @@ function StatsOverview({
   stats,
   isLoading,
   cost,
+  timeRange,
 }: {
-  stats: StatsCache | null | undefined
+  stats: RangedStats | null | undefined
   isLoading: boolean
   cost: { totalUSD: number } | null
+  timeRange: TimeRangeParams
 }) {
-  const { data: projectData } = useQuery(projectAnalyticsQuery)
+  const { data: projectData } = useQuery(projectAnalyticsQuery(timeRange))
 
   if (isLoading) {
     return (
@@ -196,10 +203,21 @@ function StatsOverview({
     )
   }
 
-  const totalTokens = Object.values(stats.modelUsage).reduce(
-    (sum, m) => sum + m.inputTokens + m.outputTokens,
-    0,
-  )
+  const coverage = stats.rangeCoverage
+  // Ranged: dailyModelTokens is complete for every day (no per-type split needed).
+  const totalTokens = coverage
+    ? stats.dailyModelTokens.reduce(
+        (sum, d) => sum + Object.values(d.tokensByModel).reduce((a, b) => a + b, 0),
+        0,
+      )
+    : Object.values(stats.modelUsage).reduce(
+        (sum, m) => sum + m.inputTokens + m.outputTokens,
+        0,
+      )
+  const coverageNote =
+    coverage && coverage.daysWithModelBreakdown < coverage.activeDays
+      ? `Model breakdown, cache ratio and cost cover ${coverage.daysWithModelBreakdown} of ${coverage.activeDays} days in this range (${formatTokenCount(coverage.tokensWithoutBreakdown)} tokens from older days have no per-type split).`
+      : undefined
   const totalToolCalls = stats.dailyActivity.reduce(
     (sum, d) => sum + d.toolCallCount,
     0,
@@ -251,6 +269,7 @@ function StatsOverview({
           sub={`Read ${formatTokenCount(cache.cacheReadTokens)} · Write ${formatTokenCount(cache.cacheWriteTokens)}`}
         />
       </div>
+      {coverageNote && <p className="mt-2 text-xs text-amber-400/80">{coverageNote}</p>}
 
       {/* Contribution heatmap */}
       <div className="mt-6">
@@ -275,7 +294,7 @@ function StatsOverview({
       </div>
 
       <div className="mt-4">
-        <ModelDetailTable rows={buildModelBreakdown(stats)} />
+        <ModelDetailTable rows={buildModelBreakdown(stats)} note={coverageNote} />
       </div>
     </>
   )

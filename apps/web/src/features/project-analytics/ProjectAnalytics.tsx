@@ -3,10 +3,11 @@ import { projectAnalyticsQuery } from './project-analytics.queries'
 import { ProjectTable } from './ProjectTable'
 import { formatDuration } from '@/lib/utils/format'
 import { usePrivacy } from '@/features/privacy/PrivacyContext'
+import type { TimeRangeParams } from '@/lib/filters/time-range'
 
-export function ProjectAnalytics() {
+export function ProjectAnalytics({ timeRange }: { timeRange: TimeRangeParams }) {
   const { anonymizeProjectName } = usePrivacy()
-  const { data, isLoading } = useQuery(projectAnalyticsQuery)
+  const { data, isLoading } = useQuery(projectAnalyticsQuery(timeRange))
 
   if (isLoading) {
     return (
