@@ -19,7 +19,8 @@ import type {
   ClaudeCodeCost,
   SessionEvent,
 } from './types'
-import { discoverSubagentFiles } from './subagent-discovery'
+import { discoverSubagentFiles, readSubagentMeta } from './subagent-discovery'
+import type { SubagentMeta } from './subagent-discovery'
 import { formatTokenCount } from '@/lib/utils/format'
 
 /** Tool names that dispatch a subagent (Task = legacy, Agent = 2.1.68+) */
@@ -539,8 +540,11 @@ export async function parseDetail(
 
   // Parse every subagent file once (matched and orphan) and add its requests to the ledger
   const subagentDetails = new Map<string, SubagentDetail>()
+  const subagentMetas = new Map<string, SubagentMeta>()
   await Promise.all(
     Array.from(subagentFileMap, async ([agentId, subagentFilePath]) => {
+      const meta = await readSubagentMeta(subagentFilePath)
+      if (meta) subagentMetas.set(agentId, meta)
       try {
         subagentDetails.set(agentId, await parseSubagentDetail(subagentFilePath, agentId, sessionId))
       } catch {
@@ -548,6 +552,12 @@ export async function parseDetail(
       }
     }),
   )
+  // agent-<id>.meta.json names its dispatching tool_use: link dispatches the transcript left unlinked
+  for (const [agentId, meta] of subagentMetas) {
+    if (meta.toolUseId && !agentIdByToolUseId.has(meta.toolUseId)) {
+      agentIdByToolUseId.set(meta.toolUseId, agentId)
+    }
+  }
   for (const agentId of subagentFileMap.keys()) {
     for (const record of subagentDetails.get(agentId)?.requests ?? []) {
       upsertRequest(requestMap, record)
@@ -591,8 +601,8 @@ export async function parseDetail(
     // Push a synthetic AgentInvocation for this orphan subagent only if meaningful
     if (hasActivity) {
       agents.push({
-        subagentType: 'unknown',
-        description: '',
+        subagentType: subagentMetas.get(agentId)?.agentType ?? 'unknown',
+        description: subagentMetas.get(agentId)?.description ?? '',
         timestamp: '',
         toolUseId: `orphan-${agentId}`,
         agentId,
