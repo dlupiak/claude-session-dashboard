@@ -58,21 +58,29 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-screen">
       {/* Sidebar */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-gray-800 bg-gray-950">
-        <div className="flex h-14 items-center border-b border-gray-800 px-4">
-          <Link to="/sessions" className="text-sm font-bold text-gray-100">
-            <span className="text-brand-500">Claude</span> Dashboard
+      <aside className="flex w-14 shrink-0 md:w-56 flex-col border-r border-gray-800 bg-gray-950">
+        <div className="flex h-14 items-center justify-center border-b border-gray-800 md:justify-start md:px-4">
+          <Link
+            to="/sessions"
+            title="Claude Dashboard"
+            className="text-sm font-bold text-gray-100"
+          >
+            <span aria-hidden="true" className="text-brand-500 md:hidden">C</span>
+            <span className="max-md:sr-only">
+              <span className="text-brand-500">Claude</span> Dashboard
+            </span>
           </Link>
         </div>
 
-        <nav className="flex-1 p-3">
+        <nav className="flex-1 p-2 md:p-3">
           {NAV_ITEMS.map((item) => {
             const isActive = currentPath.startsWith(item.to)
             return (
               <Link
                 key={item.to}
                 to={item.to}
-                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                title={item.label}
+                className={`relative flex items-center justify-center gap-2.5 rounded-lg px-3 py-2 text-sm md:justify-start transition-colors ${
                   isActive
                     ? 'bg-gray-800 text-gray-100'
                     : 'text-gray-400 hover:bg-gray-900 hover:text-gray-200'
@@ -81,14 +89,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="text-gray-500">
                   {item.icon}
                 </span>
-                {item.label}
-                {item.to === '/sessions' && <ActiveSessionsBadge />}
+                <span className="max-md:sr-only">{item.label}</span>
+                {item.to === '/sessions' && (
+                  <span className="max-md:absolute max-md:-top-0.5 max-md:right-0 max-md:scale-75">
+                    <ActiveSessionsBadge />
+                  </span>
+                )}
               </Link>
             )
           })}
         </nav>
 
-        <div className="border-t border-gray-800 p-3 space-y-3">
+        <div className="border-t border-gray-800 p-3 space-y-3 max-md:hidden">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <a
@@ -128,7 +140,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 overflow-auto">
+      <main className="min-w-0 flex-1 overflow-auto">
         <div className="mx-auto max-w-5xl px-6 py-6">{children}</div>
       </main>
     </div>
