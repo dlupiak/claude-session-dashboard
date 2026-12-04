@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DashboardRouteImport } from './routes/_dashboard'
+import { Route as DashboardErrorsRouteImport } from './routes/_dashboard/errors'
 import { Route as DashboardSettingsRouteImport } from './routes/_dashboard/settings'
 import { Route as DashboardStatsRouteImport } from './routes/_dashboard/stats'
 import { Route as DashboardSessionsIndexRouteImport } from './routes/_dashboard/sessions/index'
@@ -24,6 +25,11 @@ const IndexRoute = IndexRouteImport.update({
 const DashboardRoute = DashboardRouteImport.update({
   id: '/_dashboard',
   getParentRoute: () => rootRouteImport,
+} as any)
+const DashboardErrorsRoute = DashboardErrorsRouteImport.update({
+  id: '/errors',
+  path: '/errors',
+  getParentRoute: () => DashboardRoute,
 } as any)
 const DashboardSettingsRoute = DashboardSettingsRouteImport.update({
   id: '/settings',
@@ -49,6 +55,7 @@ const DashboardSessionsSessionIdRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/errors': typeof DashboardErrorsRoute
   '/settings': typeof DashboardSettingsRoute
   '/stats': typeof DashboardStatsRoute
   '/sessions/$sessionId': typeof DashboardSessionsSessionIdRoute
@@ -56,6 +63,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/errors': typeof DashboardErrorsRoute
   '/settings': typeof DashboardSettingsRoute
   '/stats': typeof DashboardStatsRoute
   '/sessions/$sessionId': typeof DashboardSessionsSessionIdRoute
@@ -65,6 +73,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_dashboard': typeof DashboardRouteWithChildren
+  '/_dashboard/errors': typeof DashboardErrorsRoute
   '/_dashboard/settings': typeof DashboardSettingsRoute
   '/_dashboard/stats': typeof DashboardStatsRoute
   '/_dashboard/sessions/$sessionId': typeof DashboardSessionsSessionIdRoute
@@ -73,13 +82,25 @@ export interface FileRoutesById {
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/settings' | '/stats' | '/sessions/$sessionId' | '/sessions/'
+    | '/'
+    | '/errors'
+    | '/settings'
+    | '/stats'
+    | '/sessions/$sessionId'
+    | '/sessions/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/settings' | '/stats' | '/sessions/$sessionId' | '/sessions'
+  to:
+    | '/'
+    | '/errors'
+    | '/settings'
+    | '/stats'
+    | '/sessions/$sessionId'
+    | '/sessions'
   id:
     | '__root__'
     | '/'
     | '/_dashboard'
+    | '/_dashboard/errors'
     | '/_dashboard/settings'
     | '/_dashboard/stats'
     | '/_dashboard/sessions/$sessionId'
@@ -106,6 +127,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/'
       preLoaderRoute: typeof DashboardRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_dashboard/errors': {
+      id: '/_dashboard/errors'
+      path: '/errors'
+      fullPath: '/errors'
+      preLoaderRoute: typeof DashboardErrorsRouteImport
+      parentRoute: typeof DashboardRoute
     }
     '/_dashboard/settings': {
       id: '/_dashboard/settings'
@@ -139,6 +167,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface DashboardRouteChildren {
+  DashboardErrorsRoute: typeof DashboardErrorsRoute
   DashboardSettingsRoute: typeof DashboardSettingsRoute
   DashboardStatsRoute: typeof DashboardStatsRoute
   DashboardSessionsSessionIdRoute: typeof DashboardSessionsSessionIdRoute
@@ -146,6 +175,7 @@ interface DashboardRouteChildren {
 }
 
 const DashboardRouteChildren: DashboardRouteChildren = {
+  DashboardErrorsRoute: DashboardErrorsRoute,
   DashboardSettingsRoute: DashboardSettingsRoute,
   DashboardStatsRoute: DashboardStatsRoute,
   DashboardSessionsSessionIdRoute: DashboardSessionsSessionIdRoute,
