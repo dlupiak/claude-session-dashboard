@@ -4,7 +4,8 @@ import { getProjectsDir, getProjectsDirFor, getDataSources, extractSessionId } f
 import type { DataSource } from '../utils/claude-path'
 import { scanProjects, scanProjectsFrom } from './project-scanner'
 import { isSessionActive } from './active-detector'
-import { parseSummary, parseOutputTokens } from '../parsers/session-parser'
+import { parseSummary } from '../parsers/session-parser'
+import { countSessionFile } from '../parsers/session-counts'
 import type { SessionSummary } from '../parsers/types'
 
 /** Extended summary that includes the absolute JSONL file path (server-side only). */
@@ -47,7 +48,7 @@ async function scanSessionsInternal(): Promise<SessionSummaryWithPath[]> {
         continue
       }
 
-      // Parse summary from first/last lines
+      // Parse summary metadata from first/last lines
       const summary = await parseSummary(
         filePath,
         sessionId,
@@ -59,7 +60,9 @@ async function scanSessionsInternal(): Promise<SessionSummaryWithPath[]> {
       if (summary) {
         const active = await isSessionActive(project.dirName, sessionId)
         summary.isActive = active
-        summary.outputTokens = await parseOutputTokens(filePath).catch(() => undefined)
+        // Replace head/tail-sampled counts with full-file counts; keep sampled ones on failure
+        const counts = await countSessionFile(filePath).catch(() => null)
+        if (counts) Object.assign(summary, counts)
 
         summaryCache.set(sessionId, {
           mtimeMs: stat.mtimeMs,
@@ -138,7 +141,9 @@ export async function scanSessionsFromSource(source: DataSource): Promise<Sessio
       if (summary) {
         const active = await isSessionActive(project.dirName, sessionId, projectsDirOverride)
         summary.isActive = active
-        summary.outputTokens = await parseOutputTokens(filePath).catch(() => undefined)
+        // Replace head/tail-sampled counts with full-file counts; keep sampled ones on failure
+        const counts = await countSessionFile(filePath).catch(() => null)
+        if (counts) Object.assign(summary, counts)
         summary.sourceId = source.id
         summary.sourceLabel = source.label
         summary.sourcePlatform = source.platform

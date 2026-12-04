@@ -18,7 +18,10 @@ vi.mock('../utils/claude-path', () => ({
 
 vi.mock('../parsers/session-parser', () => ({
   parseSummary: vi.fn(),
-  parseOutputTokens: vi.fn().mockResolvedValue(0),
+}))
+
+vi.mock('../parsers/session-counts', () => ({
+  countSessionFile: vi.fn().mockResolvedValue({ outputTokens: 0 }),
 }))
 
 vi.mock('./active-detector', () => ({

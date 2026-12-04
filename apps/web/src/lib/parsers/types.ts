@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-// --- Session summary (derived from first/last N lines of JSONL) ---
+// --- Session summary (timestamps/metadata from head/tail lines of JSONL; counts from one full streaming pass) ---
 
 export interface SessionSummary {
   sessionId: string
