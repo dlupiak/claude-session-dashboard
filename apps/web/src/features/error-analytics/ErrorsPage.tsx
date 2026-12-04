@@ -251,6 +251,11 @@ function ErrorTable({
                     <span className="rounded bg-gray-800 px-1.5 py-0.5 font-mono text-[10px] text-gray-400">
                       {r.category}
                     </span>
+                    {r.retries !== undefined && r.retries > 0 && (
+                      <span className="ml-1.5 text-[10px] text-gray-500">
+                        retried {r.retries} {r.retries === 1 ? 'time' : 'times'}
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}

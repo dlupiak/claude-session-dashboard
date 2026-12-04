@@ -77,6 +77,7 @@ describe('parseSessionErrors', () => {
       message: 'Exit code 1\nboom',
       type: 'tool_result',
       toolName: 'Bash',
+      toolUseId: 'toolu_1',
     })
     expect(errors[1].message).toBe('File does not exist.')
     expect(errors[1].toolName).toBeUndefined()
@@ -111,7 +112,7 @@ describe('parseSessionErrors', () => {
       JSON.stringify({ type: 'user', timestamp: 42, message: { content: [block] } }),
     ])
     expect(await parseSessionErrors(file)).toEqual([
-      { timestamp: '2026-01-01T10:00:00Z', message: 'visible', type: 'tool_result', toolName: undefined },
+      { timestamp: '2026-01-01T10:00:00Z', message: 'visible', type: 'tool_result', toolName: undefined, toolUseId: 't1' },
       { timestamp: '2026-01-01T10:00:00Z', message: 'Unknown error', type: 'tool_result', toolName: undefined },
     ])
   })
@@ -133,5 +134,91 @@ describe('parseSessionErrors', () => {
     ])
     const errors = await parseSessionErrors(file)
     expect(errors.map((e) => e.message)).toEqual(['api_error', 'Unknown error'])
+  })
+
+  describe('API retry episodes', () => {
+    const attempt = (uuid: string, parentUuid: string | null, retryAttempt: number, ts: string) =>
+      JSON.stringify({
+        type: 'system',
+        subtype: 'api_error',
+        level: 'error',
+        uuid,
+        parentUuid,
+        retryAttempt,
+        timestamp: ts,
+        error: { formatted: `attempt ${retryAttempt}` },
+      })
+    const final = (uuid: string, parentUuid: string | null, text: string, ts: string) =>
+      JSON.stringify({
+        type: 'assistant',
+        uuid,
+        parentUuid,
+        isApiErrorMessage: true,
+        timestamp: ts,
+        message: { content: [{ type: 'text', text }] },
+      })
+
+    it('merges attempts 1..3 and the final message into one error', async () => {
+      const errors = await parseSessionErrors(
+        writeFixture([
+          attempt('a1', 'u0', 1, '2026-01-01T10:00:01Z'),
+          attempt('a2', 'a1', 2, '2026-01-01T10:00:02Z'),
+          attempt('a3', 'a2', 3, '2026-01-01T10:00:03Z'),
+          final('f', 'a3', 'API Error: overloaded', '2026-01-01T10:00:04Z'),
+        ]),
+      )
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toMatchObject({
+        type: 'api_error',
+        retries: 3,
+        message: 'API Error: overloaded',
+        timestamp: '2026-01-01T10:00:01Z',
+        uuid: 'a1',
+      })
+    })
+
+    it('keeps a recovered chain (no final message) as one error with retries', async () => {
+      const errors = await parseSessionErrors(
+        writeFixture([
+          attempt('a1', 'u0', 1, '2026-01-01T10:00:01Z'),
+          attempt('a2', 'a1', 2, '2026-01-01T10:00:02Z'),
+        ]),
+      )
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toMatchObject({ retries: 2, message: 'attempt 1' })
+    })
+
+    it('keeps a standalone isApiErrorMessage as its own error without retries', async () => {
+      const errors = await parseSessionErrors(
+        writeFixture([final('f', 'user-1', 'Credit balance too low', '2026-01-01T10:00:01Z')]),
+      )
+      expect(errors).toEqual([
+        {
+          timestamp: '2026-01-01T10:00:01Z',
+          uuid: 'f',
+          type: 'api_error',
+          message: 'Credit balance too low',
+          toolName: undefined,
+        },
+      ])
+    })
+
+    it('parses an isApiErrorMessage line that has no other prefilter marker', async () => {
+      const errors = await parseSessionErrors(
+        writeFixture([final('f', null, 'only marker', '2026-01-01T10:00:01Z')]),
+      )
+      expect(errors).toHaveLength(1)
+    })
+
+    it('starts a new episode when retryAttempt does not increase', async () => {
+      const errors = await parseSessionErrors(
+        writeFixture([
+          attempt('a1', 'u0', 1, '2026-01-01T10:00:01Z'),
+          attempt('b1', 'a1', 1, '2026-01-01T10:00:02Z'),
+        ]),
+      )
+      expect(errors).toHaveLength(2)
+      expect(errors.map((e) => e.uuid)).toEqual(['a1', 'b1'])
+    })
   })
 })
