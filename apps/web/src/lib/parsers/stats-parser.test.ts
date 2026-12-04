@@ -25,7 +25,8 @@ vi.mock('@/lib/scanner/session-scanner', () => ({
   scanAllSessionsWithPaths: vi.fn(),
 }))
 
-vi.mock('@/lib/parsers/session-parser', () => ({
+vi.mock('@/lib/parsers/session-parser', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/parsers/session-parser')>()),
   parseDetail: vi.fn(),
 }))
 
@@ -978,5 +979,116 @@ describe('apiCalls and dailyModelUsage', () => {
 
     expect(result).toEqual(oldFormat)
     expect(scanAllSessionsWithPaths).not.toHaveBeenCalled()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Cross-session requestId dedup (#256): forked/resumed sessions copy earlier
+// assistant lines (same requestId) into a new JSONL file.
+// ---------------------------------------------------------------------------
+
+describe('cross-session requestId dedup', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  const M = 'claude-opus-5-5'
+  const tok = (n: number) => ({
+    inputTokens: n, outputTokens: n, cacheReadInputTokens: n, cacheCreationInputTokens: n,
+    cacheCreation1hInputTokens: n, apiCalls: 1,
+  })
+
+  function session(sessionId: string, at: string) {
+    return {
+      sessionId, projectPath: '/proj', projectName: 'proj', branch: null, cwd: '/proj',
+      startedAt: at, lastActiveAt: at, durationMs: 1000, messageCount: 1, userMessageCount: 1,
+      assistantMessageCount: 0, isActive: false, model: null, version: null,
+      toolCallCount: 0, fileSizeBytes: 1, isInteractive: true, filePath: `/proj/${sessionId}.jsonl`,
+    }
+  }
+
+  /** Session detail whose tokensByModel is the sum of its per-request turns. */
+  function detail(sessionId: string, requests: Array<[requestId: string, n: number]>) {
+    const turns = requests.map(([requestId, n]) => ({
+      uuid: requestId, type: 'assistant' as const, timestamp: '', model: M, toolCalls: [], tokens: tok(n), requestId,
+    }))
+    const sum = requests.reduce((s, [, n]) => s + n, 0)
+    const total = { ...tok(sum), apiCalls: requests.length }
+    return {
+      sessionId, projectPath: '/proj', projectName: 'proj', branch: null, isInteractive: true,
+      turns, totalTokens: { ...total }, tokensByModel: { [M]: { ...total } },
+      toolFrequency: {}, errors: [], models: [M], agents: [], skills: [], tasks: [], contextWindow: null,
+    }
+  }
+
+  it('dedupedTokensByModel drops already-seen requests and leaves detail untouched', async () => {
+    vi.resetModules()
+    const { dedupedTokensByModel } = await import('./stats-parser')
+    const seen = new Set<string>()
+    const original = detail('orig', [['r1', 10], ['r2', 20]])
+    const fork = detail('fork', [['r1', 10], ['r2', 20], ['r3', 5]])
+    const forkSnapshot = structuredClone(fork)
+
+    expect(dedupedTokensByModel(original, seen)[M]).toEqual({ ...tok(30), apiCalls: 2 })
+    expect(dedupedTokensByModel(fork, seen)[M]).toEqual({ ...tok(5), apiCalls: 1 })
+    expect(fork).toEqual(forkSnapshot)
+    // Fully duplicated session contributes nothing
+    expect(dedupedTokensByModel(detail('dup', [['r3', 5]]), seen)).toEqual({})
+  })
+
+  it('counts a shared requestId once when computing from sessions; earliest session owns it', async () => {
+    const { promises: fsMock } = await import('node:fs')
+    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
+    const { parseDetail } = await import('@/lib/parsers/session-parser')
+    const parseStats = await freshParseStats()
+
+    vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
+    // Fork listed first but started later
+    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([
+      session('fork', '2026-03-11T10:00:00.000Z'),
+      session('orig', '2026-03-10T10:00:00.000Z'),
+    ])
+    const details = {
+      orig: detail('orig', [['r1', 10]]),
+      fork: detail('fork', [['r1', 10], ['r2', 1]]),
+    }
+    vi.mocked(parseDetail).mockImplementation(async (_f, id) => details[id as 'orig' | 'fork'])
+
+    const result = await parseStats()
+
+    expect(result!.modelUsage[M]).toEqual({ ...tok(11), apiCalls: 2 })
+    expect(result!.dailyModelUsage).toEqual([
+      { date: '2026-03-10', usageByModel: { [M]: tok(10) } },
+      { date: '2026-03-11', usageByModel: { [M]: tok(1) } },
+    ])
+    expect(result!.dailyModelTokens).toEqual([
+      { date: '2026-03-10', tokensByModel: { [M]: 20 } },
+      { date: '2026-03-11', tokensByModel: { [M]: 2 } },
+    ])
+    expect(details.fork.tokensByModel[M]).toEqual({ ...tok(11), apiCalls: 2 })
+  })
+
+  it('counts a shared requestId once when merging recent sessions into stale stats', async () => {
+    const { promises: fsMock } = await import('node:fs')
+    const { readDiskCache } = await import('@/lib/cache/disk-cache')
+    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
+    const { parseDetail } = await import('@/lib/parsers/session-parser')
+    const parseStats = await freshParseStats()
+    const later = new Date().toISOString()
+    const earlier = new Date(Date.now() - 1000).toISOString()
+
+    vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
+    vi.mocked(readDiskCache).mockReturnValue(makeStatsCache({ lastComputedDate: '2024-01-01T00:00:00.000Z' }))
+    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([session('fork', later), session('orig', earlier)])
+    vi.mocked(parseDetail).mockImplementation(async (_f, id) =>
+      id === 'orig' ? detail('orig', [['r1', 10]]) : detail('fork', [['r1', 10], ['r2', 1]]),
+    )
+
+    const result = await parseStats()
+
+    expect(result!.modelUsage[M]).toEqual({ ...tok(11), apiCalls: 2 })
+    const today = later.split('T')[0]
+    const todayUsage = result!.dailyModelUsage!.find((d) => d.date === today)!
+    expect(todayUsage.usageByModel[M].apiCalls).toBe(2)
   })
 })

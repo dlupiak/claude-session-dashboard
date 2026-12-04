@@ -369,6 +369,7 @@ export async function parseDetail(
           toolCalls,
           tokens: isNewRequest ? tokens : undefined,
           stopReason: msg.message.stop_reason,
+          requestId,
         })
         continue
       }
@@ -826,7 +827,7 @@ function addTokens(target: TokenUsage, source: TokenUsage): void {
   if (source.apiCalls) target.apiCalls = (target.apiCalls ?? 0) + source.apiCalls
 }
 
-function subtractTokens(target: TokenUsage, source: TokenUsage): void {
+export function subtractTokens(target: TokenUsage, source: TokenUsage): void {
   target.inputTokens -= source.inputTokens
   target.outputTokens -= source.outputTokens
   target.cacheReadInputTokens -= source.cacheReadInputTokens

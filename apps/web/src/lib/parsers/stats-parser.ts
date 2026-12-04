@@ -7,7 +7,7 @@ import type { DailyModelUsage, ModelUsage, SessionDetail, SessionSummary, TokenU
 
 type ModelUsageEntry = ModelUsage[string]
 import { scanAllSessionsWithPaths, type SessionSummaryWithPath } from '@/lib/scanner/session-scanner'
-import { parseDetail } from '@/lib/parsers/session-parser'
+import { parseDetail, subtractTokens } from '@/lib/parsers/session-parser'
 
 let cachedStats: { mtimeMs: number; data: StatsCache } | null = null
 
@@ -54,6 +54,37 @@ function addDailyModelUsage(
     addModelUsage((day[model] ??= emptyModelUsage()), usage)
   }
   daily.set(date, day)
+}
+
+/**
+ * Copy of detail.tokensByModel minus requests already counted by an earlier session.
+ * Forked/resumed sessions copy prior assistant lines (same requestId) into a new JSONL,
+ * so cross-session aggregates must count each requestId once. Adds new ids to `seen`.
+ */
+export function dedupedTokensByModel(detail: SessionDetail, seen: Set<string>): Record<string, TokenUsage> {
+  const result: Record<string, TokenUsage> = {}
+  for (const [model, usage] of Object.entries(detail.tokensByModel)) result[model] = { ...usage }
+  const sessionIds = new Set<string>()
+  for (const turn of detail.turns) {
+    if (!turn.requestId || !turn.tokens) continue
+    if (seen.has(turn.requestId)) {
+      if (turn.model && result[turn.model]) subtractTokens(result[turn.model], turn.tokens)
+    } else {
+      sessionIds.add(turn.requestId)
+    }
+  }
+  for (const id of sessionIds) seen.add(id)
+  for (const [model, u] of Object.entries(result)) {
+    if (!u.apiCalls && !u.inputTokens && !u.outputTokens && !u.cacheReadInputTokens && !u.cacheCreationInputTokens) {
+      delete result[model]
+    }
+  }
+  return result
+}
+
+/** Sessions in startedAt order so the earliest session owns a shared requestId. */
+function byStartedAt<T extends SessionSummary>(sessions: T[]): T[] {
+  return [...sessions].sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0))
 }
 
 function toDailyModelUsageArray(daily: Map<string, Record<string, ModelUsageEntry>>): DailyModelUsage[] {
@@ -291,7 +322,8 @@ async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
   let longestSession = { ...stats.longestSession }
   const existingSessionCount = stats.totalSessions
 
-  for (const s of recentSessions) {
+  const seenRequestIds = new Set<string>()
+  for (const s of byStartedAt(recentSessions)) {
     const date = extractDateString(s.lastActiveAt ?? s.startedAt)
     const detail = detailMap.get(s.sessionId)
 
@@ -306,18 +338,19 @@ async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
 
       // Populate dailyModelTokens with input+output tokens (matches stats-cache methodology;
       // cache tokens are excluded from daily totals but included in modelUsage aggregate)
+      const tokensByModel = dedupedTokensByModel(detail, seenRequestIds)
       const dayTokens = modelTokensMap.get(date) ?? {}
-      for (const [model, usage] of Object.entries(detail.tokensByModel)) {
+      for (const [model, usage] of Object.entries(tokensByModel)) {
         const total = usage.inputTokens + usage.outputTokens
         dayTokens[model] = (dayTokens[model] ?? 0) + total
       }
       modelTokensMap.set(date, dayTokens)
 
       // Update aggregate modelUsage with per-category breakdown
-      for (const [model, usage] of Object.entries(detail.tokensByModel)) {
+      for (const [model, usage] of Object.entries(tokensByModel)) {
         addModelUsage((modelUsage[model] ??= emptyModelUsage()), usage)
       }
-      addDailyModelUsage(dailyUsageMap, date, detail.tokensByModel)
+      addDailyModelUsage(dailyUsageMap, date, tokensByModel)
 
       additionalMessages += detail.turns.length
     } else {
@@ -537,7 +570,8 @@ async function computeStatsFromSessions(): Promise<StatsCache | null> {
     let longestSession = { sessionId: '', duration: 0, messageCount: 0, timestamp: '' }
     let firstSessionDate: string | null = null
 
-    for (const s of summaries) {
+    const seenRequestIds = new Set<string>()
+    for (const s of byStartedAt(summaries)) {
       const d = (s.lastActiveAt ?? s.startedAt).split('T')[0]
       const detail = detailMap.get(s.sessionId)
 
@@ -551,18 +585,19 @@ async function computeStatsFromSessions(): Promise<StatsCache | null> {
         totalMessages += detail.turns.length
 
         // Per-day model tokens (input+output only, matching stats-cache methodology)
+        const tokensByModel = dedupedTokensByModel(detail, seenRequestIds)
         const dayTokens = modelTokensMap.get(d) ?? {}
-        for (const [model, usage] of Object.entries(detail.tokensByModel)) {
+        for (const [model, usage] of Object.entries(tokensByModel)) {
           const total = usage.inputTokens + usage.outputTokens
           dayTokens[model] = (dayTokens[model] ?? 0) + total
         }
         modelTokensMap.set(d, dayTokens)
 
         // Aggregate model usage
-        for (const [model, usage] of Object.entries(detail.tokensByModel)) {
+        for (const [model, usage] of Object.entries(tokensByModel)) {
           addModelUsage((modelUsage[model] ??= emptyModelUsage()), usage)
         }
-        addDailyModelUsage(dailyUsageMap, d, detail.tokensByModel)
+        addDailyModelUsage(dailyUsageMap, d, tokensByModel)
       } else {
         // Fallback: use summary data if parseDetail() failed
         cur.messageCount += s.messageCount
