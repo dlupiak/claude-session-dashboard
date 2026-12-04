@@ -141,7 +141,7 @@ function StatsPage() {
         <StatsOverview stats={stats} isLoading={isLoading} cost={cost} />
       ) : (
         <div className="mt-6">
-          <ProjectAnalytics />
+          <ProjectAnalytics timeRange={{}} />
         </div>
       )}
     </div>
@@ -157,7 +157,7 @@ function StatsOverview({
   isLoading: boolean
   cost: { totalUSD: number } | null
 }) {
-  const { data: projectData } = useQuery(projectAnalyticsQuery)
+  const { data: projectData } = useQuery(projectAnalyticsQuery({}))
 
   if (isLoading) {
     return (

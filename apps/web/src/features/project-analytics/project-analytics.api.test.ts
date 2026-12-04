@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { SessionSummary } from '@/lib/parsers/types'
+import type { ResolvedTimeRange } from '@/lib/filters/time-range'
 import { aggregateProjectAnalytics } from './project-analytics.api'
 
 describe('project-analytics', () => {
@@ -323,6 +324,52 @@ describe('project-analytics', () => {
         firstSessionAt: '2026-01-01T00:00:00Z',
         lastSessionAt: '2026-01-03T00:00:00Z',
       })
+    })
+  })
+
+  describe('aggregateProjectAnalytics with range', () => {
+    const range: ResolvedTimeRange = {
+      startMs: Date.parse('2026-03-10T00:00:00Z'),
+      endMs: Date.parse('2026-03-12T00:00:00Z'),
+      startDay: '2026-03-10',
+      endDay: '2026-03-12',
+    }
+    const inRange = { startedAt: '2026-03-10T10:00:00Z', lastActiveAt: '2026-03-10T11:00:00Z' }
+    const outOfRange = { startedAt: '2026-02-01T10:00:00Z', lastActiveAt: '2026-02-01T11:00:00Z' }
+
+    it('excludes out-of-range sessions from counts, tokens and duration', () => {
+      const sessions = [
+        createMockSession({ projectPath: '/a', ...inRange, messageCount: 4, outputTokens: 100, durationMs: 1000 }),
+        createMockSession({ projectPath: '/a', ...outOfRange, messageCount: 50, outputTokens: 9000, durationMs: 99000 }),
+      ]
+
+      const [project] = aggregateProjectAnalytics(sessions, range).projects
+
+      expect(project.totalSessions).toBe(1)
+      expect(project.totalMessages).toBe(4)
+      expect(project.outputTokens).toBe(100)
+      expect(project.totalDurationMs).toBe(1000)
+      expect(project.firstSessionAt).toBe(inRange.startedAt)
+    })
+
+    it('drops projects with zero in-range sessions', () => {
+      const sessions = [
+        createMockSession({ projectPath: '/a', ...inRange }),
+        createMockSession({ projectPath: '/b', ...outOfRange }),
+      ]
+
+      const result = aggregateProjectAnalytics(sessions, range)
+
+      expect(result.projects.map((p) => p.projectPath)).toEqual(['/a'])
+    })
+
+    it('with null range matches the unranged output', () => {
+      const sessions = [
+        createMockSession({ projectPath: '/a', ...inRange }),
+        createMockSession({ projectPath: '/b', ...outOfRange }),
+      ]
+
+      expect(aggregateProjectAnalytics(sessions, null)).toEqual(aggregateProjectAnalytics(sessions))
     })
   })
 })
