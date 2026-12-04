@@ -12,6 +12,7 @@ import type {
   TaskItem,
   RawJsonlMessage,
   ContextWindowSnapshot,
+  CompactionEvent,
   ContextWindowData,
   RequestRecord,
   RequestUsage,
@@ -182,6 +183,7 @@ export async function parseDetail(
 
   // Context window tracking
   const contextSnapshots: ContextWindowSnapshot[] = []
+  const compactions: CompactionEvent[] = []
   let assistantTurnIndex = 0
 
   // Dedup for turn.tokens and agent progress tokens (first line per requestId)
@@ -468,6 +470,17 @@ export async function parseDetail(
       }
     }
 
+    if (msg.type === 'system' && msg.subtype === 'compact_boundary' && msg.compactMetadata) {
+      const meta = msg.compactMetadata
+      compactions.push({
+        timestamp: msg.timestamp ?? '',
+        turnIndex: assistantTurnIndex,
+        trigger: meta.trigger ?? 'unknown',
+        preTokens: meta.preTokens ?? 0,
+        postTokens: meta.postTokens ?? 0,
+      })
+    }
+
     // Collect errors from system messages
     if (msg.type === 'system' && msg.level === 'error') {
       errors.push({
@@ -597,6 +610,7 @@ export async function parseDetail(
   const contextWindow = buildContextWindowData(
     contextSnapshots,
     contextModelName,
+    compactions,
   )
 
   return {
@@ -806,9 +820,10 @@ function getContextLimit(modelName: string): number {
   return major >= 5 || (major === 4 && minor >= 6) ? LARGE_CONTEXT_LIMIT : DEFAULT_CONTEXT_LIMIT
 }
 
-function buildContextWindowData(
+export function buildContextWindowData(
   snapshots: ContextWindowSnapshot[],
   modelName: string,
+  compactions: CompactionEvent[] = [],
 ): ContextWindowData | null {
   if (snapshots.length === 0) return null
 
@@ -816,23 +831,22 @@ function buildContextWindowData(
   const lookedUpLimit = getContextLimit(modelName)
   // Observed usage beyond the looked-up limit proves the larger window
   const contextLimit = maxObserved > lookedUpLimit ? LARGE_CONTEXT_LIMIT : lookedUpLimit
-  const autocompactBuffer = Math.round(contextLimit * 0.165)
-  const systemOverhead = snapshots[0].contextSize
+  const firstRequestSize = snapshots[0].contextSize
   const currentContextSize = snapshots[snapshots.length - 1].contextSize
-  const messagesEstimate = Math.max(0, currentContextSize - systemOverhead)
+  const messagesEstimate = Math.max(0, currentContextSize - firstRequestSize)
   const freeSpace = Math.max(0, contextLimit - currentContextSize)
   const usagePercent = Math.round((currentContextSize / contextLimit) * 100)
 
   return {
     contextLimit,
     modelName,
-    systemOverhead,
+    firstRequestSize,
     currentContextSize,
     messagesEstimate,
     freeSpace,
-    autocompactBuffer,
     usagePercent,
     snapshots,
+    compactions,
   }
 }
 

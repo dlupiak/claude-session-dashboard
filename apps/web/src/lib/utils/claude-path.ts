@@ -39,6 +39,10 @@ export function getHistoryPathFor(source: DataSource): string {
   return path.join(source.claudeDir, 'history.jsonl')
 }
 
+export function getClaudeSettingsPath(): string {
+  return path.join(CLAUDE_DIR, 'settings.json')
+}
+
 /**
  * Decode a project directory name back to a filesystem path.
  * ~/.claude/projects stores dirs like "-Users-username-Documents-GitHub-foo"

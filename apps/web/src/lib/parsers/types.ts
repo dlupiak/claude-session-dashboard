@@ -104,16 +104,27 @@ export interface ContextWindowSnapshot {
   outputTokens: number
 }
 
+export interface CompactionEvent {
+  timestamp: string
+  turnIndex: number
+  trigger: string
+  preTokens: number
+  postTokens: number
+}
+
 export interface ContextWindowData {
   contextLimit: number
   modelName: string
-  systemOverhead: number
+  /** Context size of the first request: system prompt, tools and the first user message */
+  firstRequestSize: number
   currentContextSize: number
   messagesEstimate: number
   freeSpace: number
-  autocompactBuffer: number
   usagePercent: number
   snapshots: ContextWindowSnapshot[]
+  compactions: CompactionEvent[]
+  /** modelSettings.<model>.autoCompactWindow from Claude Code's settings.json; absent when not set */
+  autoCompactWindow?: number
 }
 
 /*
@@ -393,6 +404,8 @@ export interface RawJsonlMessage {
   slug?: string
   subtype?: string
   level?: string
+  /** system compact_boundary lines */
+  compactMetadata?: { trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
   /** derived-from lines: sessions this one was derived from */
   sessions?: Array<{ type?: string; id?: string; via?: string }>
   /** system api_error lines */
