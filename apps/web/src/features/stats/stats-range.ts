@@ -62,7 +62,9 @@ export function filterStatsByRange(
       longestSession = {
         sessionId: s.sessionId,
         duration: s.durationMs,
-        messageCount: s.messageCount,
+        // ponytail: SessionSummary.messageCount is head/tail-sampled; reuse the full-parse count when it is the same session
+        messageCount:
+          s.sessionId === stats.longestSession.sessionId ? stats.longestSession.messageCount : s.messageCount,
         timestamp: s.lastActiveAt,
       }
     }
