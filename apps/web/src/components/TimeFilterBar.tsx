@@ -1,5 +1,5 @@
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { TIME_RANGE_PRESETS, buildFilterSearch } from '@/lib/filters/time-range'
+import { TIME_RANGE_PRESETS, buildFilterSearch, localTimeZone } from '@/lib/filters/time-range'
 import type { TimeFilterSearch, TimeRangePreset } from '@/lib/filters/time-range'
 
 const PRESET_LABELS: Record<TimeRangePreset, string> = {
@@ -76,6 +76,8 @@ export function TimeFilterBar({ showHideEmpty }: { showHideEmpty: boolean }) {
           className={DATE_INPUT_CLASS}
         />
       </label>
+
+      <span suppressHydrationWarning className="text-[10px] text-gray-500">Times in {localTimeZone()}</span>
 
       {showHideEmpty && (
         <label className="ml-auto flex items-center gap-1.5 text-xs text-gray-400">
