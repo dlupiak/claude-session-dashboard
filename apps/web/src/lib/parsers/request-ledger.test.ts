@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildLedger } from './request-ledger'
+import { buildLedger, RequestRecordSchema } from './request-ledger'
 import { ledgerSession, local, msg, req } from '@/test/ledger-fixtures'
 
 describe('buildLedger', () => {
@@ -74,5 +74,17 @@ describe('buildLedger', () => {
       messages: [msg('', local(2026, 3, 2, 10))],
     })
     expect(buildLedger([a, b]).messages).toHaveLength(3)
+  })
+})
+
+describe('RequestRecordSchema', () => {
+  it('keeps attribution fields through a cache round-trip', () => {
+    const record = req('r1', local(2026, 1, 1), 1, 1, {
+      attributionSkill: 'example-skill',
+      attributionPlugin: 'demo-plugin',
+      attributionMcpServer: 'test-mcp',
+      attributionMcpTool: 'test-tool',
+    })
+    expect(RequestRecordSchema.parse(JSON.parse(JSON.stringify(record)))).toEqual(record)
   })
 })
