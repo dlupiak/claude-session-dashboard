@@ -375,6 +375,7 @@ export async function parseDetail(
             model: msg.message.model ?? 'unknown',
             source: 'main',
             usage: toRequestUsage(msg.message.usage),
+            ...(typeof msg.effort === 'string' && { effort: msg.effort }),
             ...(originSessionId && { originSessionId }),
           })
         }
@@ -764,6 +765,7 @@ async function parseSubagentDetail(
           source: 'subagent',
           agentId,
           usage: toRequestUsage(msg.message.usage),
+          ...(typeof msg.effort === 'string' && { effort: msg.effort }),
           ...(originSessionId && { originSessionId }),
         })
       }
@@ -882,6 +884,8 @@ function toRequestUsage(u: RawUsage): RequestUsage {
   if (u.speed !== undefined) usage.speed = u.speed
   if (u.service_tier !== undefined) usage.serviceTier = u.service_tier
   if (u.inference_geo !== undefined) usage.inferenceGeo = u.inference_geo
+  const thinking = u.output_tokens_details?.thinking_tokens
+  if (typeof thinking === 'number') usage.thinkingTokens = thinking
   return usage
 }
 
@@ -926,7 +930,7 @@ export function buildClaudeCodeCost(
   return cost
 }
 
-/** First line creates the record; a later line replaces usage only when its output_tokens is strictly larger. */
+/** First line creates the record; a later line replaces usage only when its output_tokens is strictly larger. Effort keeps the first value seen. */
 function upsertRequest(map: RequestMap, record: RequestRecord): void {
   const existing = map.get(record.requestId)
   if (!existing) {
@@ -938,9 +942,10 @@ function upsertRequest(map: RequestMap, record: RequestRecord): void {
     existing.usage = record.usage
     if (existing.model === 'unknown') existing.model = record.model
   }
+  if (existing.effort === undefined && record.effort !== undefined) existing.effort = record.effort
 }
 
-/** One request's usage as TokenUsage (apiCalls 1); the 1h field is only set when non-zero. */
+/** One request's usage as TokenUsage (apiCalls 1); the 1h and thinking fields are only set when non-zero. */
 function usageToTokens(u: RequestUsage): TokenUsage {
   const tokens: TokenUsage = {
     inputTokens: u.inputTokens,
@@ -950,6 +955,7 @@ function usageToTokens(u: RequestUsage): TokenUsage {
     apiCalls: 1,
   }
   if (u.cacheCreation1hInputTokens) tokens.cacheCreation1hInputTokens = u.cacheCreation1hInputTokens
+  if (u.thinkingTokens) tokens.thinkingTokens = u.thinkingTokens
   return tokens
 }
 
@@ -984,6 +990,7 @@ function addTokens(target: TokenUsage, source: TokenUsage): void {
     target.cacheCreation1hInputTokens =
       (target.cacheCreation1hInputTokens ?? 0) + source.cacheCreation1hInputTokens
   }
+  if (source.thinkingTokens) target.thinkingTokens = (target.thinkingTokens ?? 0) + source.thinkingTokens
   if (source.apiCalls) target.apiCalls = (target.apiCalls ?? 0) + source.apiCalls
 }
 

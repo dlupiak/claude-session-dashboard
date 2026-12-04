@@ -60,6 +60,8 @@ export interface TokenUsage {
   cacheCreationInputTokens: number
   /** Subset of cacheCreationInputTokens written with 1h TTL (billed at 2x base input). Absent = 0. */
   cacheCreation1hInputTokens?: number
+  /** Subset of outputTokens spent on thinking. Absent = not recorded or 0. */
+  thinkingTokens?: number
   /** Number of distinct API requests (deduped by requestId). Absent = unknown. */
   apiCalls?: number
 }
@@ -152,6 +154,8 @@ export interface RequestUsage {
   serviceTier?: string
   /** usage.inference_geo (e.g. 'global', 'us', 'not_available'); absent when not recorded. */
   inferenceGeo?: string
+  /** usage.output_tokens_details.thinking_tokens, a subset of outputTokens; absent when not recorded. */
+  thinkingTokens?: number
 }
 
 export interface RequestRecord {
@@ -165,6 +169,8 @@ export interface RequestRecord {
   /** Subagent id (agent-<id>.jsonl, or progress data.agentId) when source is 'subagent'. */
   agentId?: string
   usage: RequestUsage
+  /** Top-level `effort` of the assistant record; absent when not recorded. */
+  effort?: string
   /** Session the transcript line came from when it differs from the session being parsed (history copied by a fork/resume); absent for this session's own requests. */
   originSessionId?: string
 }
@@ -359,6 +365,7 @@ export interface RawJsonlMessage {
       speed?: string
       service_tier?: string
       inference_geo?: string
+      output_tokens_details?: { thinking_tokens?: number }
     }
     stop_reason?: string
   }
@@ -382,11 +389,14 @@ export interface RawJsonlMessage {
           speed?: string
           service_tier?: string
           inference_geo?: string
+          output_tokens_details?: { thinking_tokens?: number }
         }
       }
     }
   }
   requestId?: string
+  /** Reasoning effort of an assistant record (e.g. 'xhigh', 'high', 'medium', 'low'). */
+  effort?: string
   parentToolUseID?: string
   toolUseResult?: {
     totalTokens?: number

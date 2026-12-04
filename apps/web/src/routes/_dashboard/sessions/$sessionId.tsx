@@ -135,7 +135,11 @@ function SessionDetailPage() {
 
       {/* Stats grid */}
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-        <ContextWindowPanel contextWindow={detail.contextWindow} tokens={detail.totalTokens} />
+        <ContextWindowPanel
+          contextWindow={detail.contextWindow}
+          tokens={detail.totalTokens}
+          requests={detail.requests}
+        />
         <ToolUsagePanel toolFrequency={detail.toolFrequency} />
       </div>
 

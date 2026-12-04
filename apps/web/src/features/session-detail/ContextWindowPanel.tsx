@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import {
   AreaChart,
   Area,
@@ -8,19 +8,21 @@ import {
   YAxis,
   Tooltip,
 } from 'recharts'
-import type { ContextWindowData, TokenUsage } from '@/lib/parsers/types'
+import type { ContextWindowData, RequestRecord, TokenUsage } from '@/lib/parsers/types'
 import { formatDateTime, formatTokenCount } from '@/lib/utils/format'
+import { countByEffort } from './effort'
 
 interface Props {
   contextWindow: ContextWindowData | null
   tokens: TokenUsage
+  requests?: RequestRecord[]
 }
 
-export function ContextWindowPanel({ contextWindow, tokens }: Props) {
+export function ContextWindowPanel({ contextWindow, tokens, requests = [] }: Props) {
   const [showTokenDetails, setShowTokenDetails] = useState(false)
 
   if (!contextWindow) {
-    return <TokenFallback tokens={tokens} />
+    return <TokenFallback tokens={tokens} requests={requests} />
   }
 
   const {
@@ -227,7 +229,7 @@ export function ContextWindowPanel({ contextWindow, tokens }: Props) {
         Token Details
       </button>
 
-      {showTokenDetails && <TokenBreakdown tokens={tokens} />}
+      {showTokenDetails && <TokenBreakdown tokens={tokens} requests={requests} />}
     </div>
   )
 }
@@ -264,7 +266,7 @@ function CategoryRow({
   )
 }
 
-function TokenBreakdown({ tokens }: { tokens: TokenUsage }) {
+function TokenBreakdown({ tokens, requests }: { tokens: TokenUsage; requests: RequestRecord[] }) {
   const allTotal =
     tokens.inputTokens +
     tokens.outputTokens +
@@ -281,13 +283,17 @@ function TokenBreakdown({ tokens }: { tokens: TokenUsage }) {
   return (
     <div className="mt-2 space-y-1.5">
       {items.map((item) => (
-        <div key={item.label} className="flex items-center justify-between">
-          <span className="text-xs text-gray-400">{item.label}</span>
-          <span className="text-xs font-mono text-gray-300">
-            {formatTokenCount(item.value)}
-          </span>
-        </div>
+        <Fragment key={item.label}>
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-gray-400">{item.label}</span>
+            <span className="text-xs font-mono text-gray-300">
+              {formatTokenCount(item.value)}
+            </span>
+          </div>
+          {item.label === 'Output' && <ThinkingRow tokens={tokens} />}
+        </Fragment>
       ))}
+      <EffortRow requests={requests} />
       {allTotal > 0 && (
         <div className="flex h-2 overflow-hidden rounded-full bg-gray-800">
           {items
@@ -305,7 +311,7 @@ function TokenBreakdown({ tokens }: { tokens: TokenUsage }) {
   )
 }
 
-function TokenFallback({ tokens }: { tokens: TokenUsage }) {
+function TokenFallback({ tokens, requests }: { tokens: TokenUsage; requests: RequestRecord[] }) {
   const activeTotal = tokens.inputTokens + tokens.outputTokens
   const allTotal =
     activeTotal +
@@ -330,13 +336,17 @@ function TokenFallback({ tokens }: { tokens: TokenUsage }) {
       </p>
       <div className="mt-3 space-y-2">
         {items.map((item) => (
-          <div key={item.label} className="flex items-center justify-between">
-            <span className="text-xs text-gray-400">{item.label}</span>
-            <span className={`text-xs font-mono ${item.color}`}>
-              {formatTokenCount(item.value)}
-            </span>
-          </div>
+          <Fragment key={item.label}>
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-gray-400">{item.label}</span>
+              <span className={`text-xs font-mono ${item.color}`}>
+                {formatTokenCount(item.value)}
+              </span>
+            </div>
+            {item.label === 'Output' && <ThinkingRow tokens={tokens} />}
+          </Fragment>
         ))}
+        <EffortRow requests={requests} />
       </div>
       {allTotal > 0 && (
         <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-gray-800">
@@ -351,6 +361,40 @@ function TokenFallback({ tokens }: { tokens: TokenUsage }) {
             ))}
         </div>
       )}
+    </div>
+  )
+}
+
+function ThinkingRow({ tokens }: { tokens: TokenUsage }) {
+  const thinking = tokens.thinkingTokens ?? 0
+  if (thinking <= 0) return null
+  const pct = tokens.outputTokens > 0 ? Math.round((thinking / tokens.outputTokens) * 100) : 0
+  return (
+    <div className="flex items-center justify-between pl-3">
+      <span className="text-[10px] text-gray-500">of which thinking</span>
+      <span className="text-[10px] font-mono text-gray-500">
+        {formatTokenCount(thinking)} ({pct}% of output)
+      </span>
+    </div>
+  )
+}
+
+function EffortRow({ requests }: { requests: RequestRecord[] }) {
+  const efforts = countByEffort(requests)
+  if (efforts.length === 0) return null
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-xs text-gray-400">Effort per request</span>
+      <span className="flex flex-wrap justify-end gap-1">
+        {efforts.map(({ effort, count }) => (
+          <span
+            key={effort}
+            className="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] font-mono text-gray-400"
+          >
+            {effort} {count}
+          </span>
+        ))}
+      </span>
     </div>
   )
 }
