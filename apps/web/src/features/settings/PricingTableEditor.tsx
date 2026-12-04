@@ -97,6 +97,7 @@ export function PricingTableEditor({ overrides, onChange }: PricingTableEditorPr
                       type="number"
                       step="0.01"
                       min="0"
+                      aria-label={`${model.displayName} ${f.label.toLowerCase()} price`}
                       value={value}
                       onChange={(e) =>
                         handleCellChange(model.modelId, f.key, e.target.value)

@@ -92,6 +92,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
                 type="button"
                 role="switch"
                 aria-checked={privacyMode}
+                aria-label="Enable privacy mode"
                 onClick={togglePrivacyMode}
                 className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
                   privacyMode ? 'bg-brand-600' : 'bg-gray-800'
@@ -142,7 +143,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
         <div className="mt-3 rounded-xl border border-gray-800 bg-gray-900/50 p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs text-gray-300">
-              {isDark ? 'Dark mode' : 'Light mode'}
+              Dark mode
             </span>
             <div className="flex items-center gap-2">
               <span className="text-xs text-gray-500">
@@ -151,15 +152,16 @@ function SettingsForm({ settings }: { settings: Settings }) {
               <button
                 type="button"
                 role="switch"
-                aria-checked={!isDark}
+                aria-checked={isDark}
+                aria-label="Dark mode"
                 onClick={toggleTheme}
                 className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                  !isDark ? 'bg-brand-600' : 'bg-gray-800'
+                  isDark ? 'bg-brand-600' : 'bg-gray-800'
                 }`}
               >
                 <span
                   className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                    !isDark ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    isDark ? 'translate-x-[18px]' : 'translate-x-[3px]'
                   }`}
                 />
               </button>
