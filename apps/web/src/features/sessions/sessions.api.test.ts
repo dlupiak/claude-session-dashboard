@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { SessionSummary } from '@/lib/parsers/types'
-import { paginateAndFilterSessions } from './sessions.api'
+import { paginateAndFilterSessions, isEmptySession } from './sessions.api'
 
 describe('paginateAndFilterSessions', () => {
   const createMockSession = (
@@ -702,5 +702,116 @@ describe('paginateAndFilterSessions', () => {
 
       expect(result.projects).toEqual([])
     })
+  })
+
+  describe('time range filter', () => {
+    const now = new Date(2026, 2, 15, 12, 0)
+    const DAY = 86_400_000
+    const ago = (days: number) => new Date(now.getTime() - days * DAY).toISOString()
+    const base = {
+      page: 1,
+      pageSize: 10,
+      search: '',
+      status: 'all' as const,
+      project: '',
+      sort: 'lastActive' as const,
+      sortDir: 'desc' as const,
+    }
+
+    it('range 7d includes recent and overlapping sessions, excludes old ones', async () => {
+      const sessions = [
+        createMockSession({ sessionId: 'recent', startedAt: ago(2.1), lastActiveAt: ago(2) }),
+        createMockSession({ sessionId: 'old', startedAt: ago(10.1), lastActiveAt: ago(10) }),
+        createMockSession({ sessionId: 'overlap', startedAt: ago(9), lastActiveAt: ago(1) }),
+      ]
+
+      const result = await paginateAndFilterSessions(sessions, { ...base, range: '7d' }, now)
+
+      expect(result.sessions.map((s) => s.sessionId).sort()).toEqual(['overlap', 'recent'])
+    })
+
+    it('custom from/to is inclusive whole local days', async () => {
+      const at = (d: number, h: number) => new Date(2026, 2, d, h).toISOString()
+      const sessions = [
+        createMockSession({ sessionId: 'before', startedAt: at(4, 10), lastActiveAt: at(4, 23) }),
+        createMockSession({ sessionId: 'firstDay', startedAt: at(5, 0), lastActiveAt: at(5, 1) }),
+        createMockSession({ sessionId: 'lastDay', startedAt: at(7, 23), lastActiveAt: at(7, 23) }),
+        createMockSession({ sessionId: 'after', startedAt: at(8, 0), lastActiveAt: at(8, 1) }),
+      ]
+
+      const result = await paginateAndFilterSessions(
+        sessions,
+        { ...base, from: '2026-03-05', to: '2026-03-07' },
+        now,
+      )
+
+      expect(result.sessions.map((s) => s.sessionId).sort()).toEqual(['firstDay', 'lastDay'])
+    })
+
+    it('totalCount/totalPages reflect range filter while projects list is unfiltered', async () => {
+      const sessions = [
+        createMockSession({ projectName: 'in', startedAt: ago(1.1), lastActiveAt: ago(1) }),
+        createMockSession({ projectName: 'out', startedAt: ago(20.1), lastActiveAt: ago(20) }),
+      ]
+
+      const result = await paginateAndFilterSessions(
+        sessions,
+        { ...base, pageSize: 5, range: '7d' },
+        now,
+      )
+
+      expect(result.totalCount).toBe(1)
+      expect(result.totalPages).toBe(1)
+      expect(result.projects).toEqual(['in', 'out'])
+    })
+
+    it('no range params returns identical result to the unranged call', async () => {
+      const sessions = [
+        createMockSession({ sessionId: 'a', startedAt: ago(100), lastActiveAt: ago(99) }),
+        createMockSession({ sessionId: 'b', startedAt: ago(1), lastActiveAt: ago(0.5) }),
+      ]
+
+      const withAll = await paginateAndFilterSessions(sessions, { ...base, range: 'all' }, now)
+      const plain = await paginateAndFilterSessions(sessions, base, now)
+
+      expect(plain.totalCount).toBe(2)
+      expect(withAll).toEqual(plain)
+    })
+  })
+
+  describe('hideEmpty filter', () => {
+    const base = {
+      page: 1,
+      pageSize: 10,
+      search: '',
+      status: 'all' as const,
+      project: '',
+      sort: 'lastActive' as const,
+      sortDir: 'desc' as const,
+    }
+    const sessions = [
+      createMockSession({ sessionId: 'empty', assistantMessageCount: 0 }),
+      createMockSession({ sessionId: 'full', assistantMessageCount: 3 }),
+    ]
+
+    it('drops sessions with no assistant messages when true', async () => {
+      const result = await paginateAndFilterSessions(sessions, { ...base, hideEmpty: true })
+      expect(result.sessions.map((s) => s.sessionId)).toEqual(['full'])
+      expect(result.totalCount).toBe(1)
+    })
+
+    it('keeps all when undefined or false', async () => {
+      expect((await paginateAndFilterSessions(sessions, base)).totalCount).toBe(2)
+      expect(
+        (await paginateAndFilterSessions(sessions, { ...base, hideEmpty: false })).totalCount,
+      ).toBe(2)
+    })
+  })
+})
+
+describe('isEmptySession', () => {
+  it('is true only when assistantMessageCount is 0', () => {
+    expect(isEmptySession({ assistantMessageCount: 0 })).toBe(true)
+    expect(isEmptySession({ assistantMessageCount: 1 })).toBe(false)
   })
 })
