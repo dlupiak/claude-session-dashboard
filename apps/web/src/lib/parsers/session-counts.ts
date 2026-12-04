@@ -6,7 +6,7 @@ import type { SessionSummary } from './types'
 export type SessionCounts = Pick<
   SessionSummary,
   'messageCount' | 'userMessageCount' | 'assistantMessageCount' | 'toolCallCount'
-> & { outputTokens: number }
+> & { outputTokens: number; title: string | null }
 
 /**
  * Full-file counts for a session JSONL in one streaming pass.
@@ -20,6 +20,7 @@ export async function countSessionFile(filePath: string): Promise<SessionCounts>
   let assistantMessageCount = 0
   let toolCallCount = 0
   let unkeyedOutputTokens = 0
+  let title: string | null = null
   const maxOutputByRequest = new Map<string, number>()
 
   const stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
@@ -28,6 +29,10 @@ export async function countSessionFile(filePath: string): Promise<SessionCounts>
   for await (const line of rl) {
     const msg = safeParse(line)
     if (!msg) continue
+
+    // 'custom-title' isn't in RawJsonlMessage's type union; last record wins (sessionId ignored: forks copy the parent's)
+    const custom = msg as { type: string; customTitle?: unknown }
+    if (custom.type === 'custom-title' && typeof custom.customTitle === 'string') title = custom.customTitle.trim() || null
 
     if (msg.type === 'user' || msg.type === 'assistant' || msg.type === 'system') messageCount++
     if (msg.type === 'user') userMessageCount++
@@ -52,5 +57,5 @@ export async function countSessionFile(filePath: string): Promise<SessionCounts>
   let outputTokens = unkeyedOutputTokens
   for (const tokens of maxOutputByRequest.values()) outputTokens += tokens
 
-  return { messageCount, userMessageCount, assistantMessageCount, toolCallCount, outputTokens }
+  return { messageCount, userMessageCount, assistantMessageCount, toolCallCount, outputTokens, title }
 }

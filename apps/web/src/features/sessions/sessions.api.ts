@@ -76,7 +76,7 @@ export async function paginateAndFilterSessions(
     filtered = filtered.filter((s) => !isEmptySession(s))
   }
 
-  // Search filter: case-insensitive substring on projectName/branch/sessionId/cwd
+  // Search filter: case-insensitive substring on projectName/branch/sessionId/cwd/title
   if (search) {
     const q = search.toLowerCase()
     filtered = filtered.filter(
@@ -84,7 +84,8 @@ export async function paginateAndFilterSessions(
         s.projectName.toLowerCase().includes(q) ||
         s.branch?.toLowerCase().includes(q) ||
         s.sessionId.toLowerCase().includes(q) ||
-        s.cwd?.toLowerCase().includes(q),
+        s.cwd?.toLowerCase().includes(q) ||
+        s.title?.toLowerCase().includes(q),
     )
   }
 

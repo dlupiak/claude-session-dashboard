@@ -13,6 +13,17 @@ export interface SessionSummaryWithPath extends SessionSummary {
   filePath: string
 }
 
+/** Title from `<transcript dir>/<sessionId>/custom-title.json`, or null if missing/blank/invalid. */
+async function readCustomTitleFile(filePath: string, sessionId: string): Promise<string | null> {
+  try {
+    const raw = await fs.promises.readFile(path.join(path.dirname(filePath), sessionId, 'custom-title.json'), 'utf-8')
+    const title: unknown = (JSON.parse(raw) as { customTitle?: unknown }).customTitle
+    return typeof title === 'string' && title.trim() ? title : null
+  } catch {
+    return null
+  }
+}
+
 // In-memory cache: sessionId -> { mtime, summary }
 const summaryCache = new Map<
   string,
@@ -63,6 +74,7 @@ async function scanSessionsInternal(): Promise<SessionSummaryWithPath[]> {
         // Replace head/tail-sampled counts with full-file counts; keep sampled ones on failure
         const counts = await countSessionFile(filePath).catch(() => null)
         if (counts) Object.assign(summary, counts)
+        summary.title = (await readCustomTitleFile(filePath, sessionId)) ?? summary.title ?? null
 
         summaryCache.set(sessionId, {
           mtimeMs: stat.mtimeMs,
@@ -144,6 +156,7 @@ export async function scanSessionsFromSource(source: DataSource): Promise<Sessio
         // Replace head/tail-sampled counts with full-file counts; keep sampled ones on failure
         const counts = await countSessionFile(filePath).catch(() => null)
         if (counts) Object.assign(summary, counts)
+        summary.title = (await readCustomTitleFile(filePath, sessionId)) ?? summary.title ?? null
         summary.sourceId = source.id
         summary.sourceLabel = source.label
         summary.sourcePlatform = source.platform

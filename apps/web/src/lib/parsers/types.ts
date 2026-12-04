@@ -29,6 +29,8 @@ export interface SessionSummary {
   sourcePlatform?: 'windows' | 'wsl' | 'macos' | 'linux'
   /** Whether this is an interactive (human-driven) session vs a task/subagent session */
   isInteractive: boolean
+  /** User-set session title (custom-title.json, else last `custom-title` transcript record) */
+  title?: string | null
 }
 
 // --- Session detail (full streaming parse) ---

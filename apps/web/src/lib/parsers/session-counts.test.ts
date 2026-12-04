@@ -149,6 +149,7 @@ describe('countSessionFile', () => {
       assistantMessageCount: 1,
       toolCallCount: 1,
       outputTokens: 5,
+      title: null,
     })
   })
 
@@ -162,6 +163,31 @@ describe('countSessionFile', () => {
       assistantMessageCount: 0,
       toolCallCount: 0,
       outputTokens: 0,
+      title: null,
     })
+  })
+
+  it('takes the title from the last custom-title record, ignoring its sessionId', async () => {
+    const filePath = writeSession([
+      JSON.stringify({ type: 'custom-title', customTitle: 'first name', sessionId: 'parent' }),
+      userLine(0),
+      JSON.stringify({ type: 'custom-title', customTitle: 'renamed', sessionId: 'other' }),
+      assistantLine(1),
+    ])
+    expect((await countSessionFile(filePath)).title).toBe('renamed')
+  })
+
+  it('returns a null title when there is no custom-title record', async () => {
+    const filePath = writeSession([userLine(0), assistantLine(1)])
+    expect((await countSessionFile(filePath)).title).toBeNull()
+  })
+
+  it('treats a blank last custom-title record as no title', async () => {
+    const filePath = writeSession([
+      JSON.stringify({ type: 'custom-title', customTitle: 'old name', sessionId: 's' }),
+      JSON.stringify({ type: 'custom-title', customTitle: '   ', sessionId: 's' }),
+      userLine(0),
+    ])
+    expect((await countSessionFile(filePath)).title).toBeNull()
   })
 })

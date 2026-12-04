@@ -132,6 +132,27 @@ describe('paginateAndFilterSessions', () => {
       expect(result.sessions[0].branch).toBe('main')
     })
 
+    it('should filter by title (case-insensitive)', async () => {
+      const sessions = [
+        createMockSession({ title: 'Fix Login Bug' }),
+        createMockSession({ title: null }),
+        createMockSession({}),
+      ]
+
+      const result = await paginateAndFilterSessions(sessions, {
+        page: 1,
+        pageSize: 10,
+        search: 'login bug',
+        status: 'all',
+        project: '',
+        sort: 'lastActive',
+        sortDir: 'desc',
+      })
+
+      expect(result.sessions).toHaveLength(1)
+      expect(result.sessions[0].title).toBe('Fix Login Bug')
+    })
+
     it('should return all sessions when search is empty', async () => {
       const sessions = [
         createMockSession({ projectName: 'Project1' }),
