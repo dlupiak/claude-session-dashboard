@@ -180,6 +180,7 @@ function SessionDetailPage() {
           agents={detail.agents}
           skills={detail.skills}
           errors={detail.errors}
+          events={detail.events}
         />
       </div>
 

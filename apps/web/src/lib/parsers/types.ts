@@ -175,6 +175,15 @@ export interface RequestRecord {
   originSessionId?: string
 }
 
+export interface SessionEvent {
+  kind: 'pull-request' | 'compaction' | 'refusal' | 'hook-failure'
+  timestamp: string
+  /** Short display text without transcript content, e.g. "PR #262 (o/r)", "Auto compaction 394K → 40K", "Refusal (cyber): opus-5-5 → opus-4-8", "Hook failed: PreToolUse:Bash (exit 2)" */
+  label: string
+  /** Pull request URL (http/https only) */
+  url?: string
+}
+
 export interface SessionDetail {
   sessionId: string
   projectPath: string
@@ -192,6 +201,8 @@ export interface SessionDetail {
   skills: SkillInvocation[]
   tasks: TaskItem[]
   contextWindow: ContextWindowData | null
+  /** Pull requests, compactions, refusal fallbacks and hook failures of this session, sorted by timestamp. */
+  events: SessionEvent[]
   /** Distinct requests from main and subagent transcripts, sorted by timestamp; tokensByModel and totalTokens are derived from it. */
   requests: RequestRecord[]
   /** Per-model tokens excluding history inherited from the parent session; absent when nothing was inherited. */
@@ -329,7 +340,16 @@ export interface HistoryEntry {
  *              agentId still appears in tool_result text and toolUseResult.
  */
 export interface RawJsonlMessage {
-  type: 'user' | 'assistant' | 'system' | 'progress' | 'file-history-snapshot' | 'derived-from' | 'cost-state'
+  type:
+    | 'user'
+    | 'assistant'
+    | 'system'
+    | 'progress'
+    | 'file-history-snapshot'
+    | 'derived-from'
+    | 'cost-state'
+    | 'pr-link'
+    | 'attachment'
   uuid?: string
   parentUuid?: string
   sessionId?: string
@@ -418,6 +438,16 @@ export interface RawJsonlMessage {
   compactMetadata?: { trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
   /** derived-from lines: sessions this one was derived from */
   sessions?: Array<{ type?: string; id?: string; via?: string }>
+  /** pr-link lines */
+  prNumber?: number
+  prUrl?: string
+  prRepository?: string
+  /** system model_refusal_fallback lines */
+  originalModel?: string
+  fallbackModel?: string
+  apiRefusalCategory?: string
+  /** attachment lines (hook runs) */
+  attachment?: { type?: string; hookName?: string; hookEvent?: string; exitCode?: number; durationMs?: number }
   /** system api_error lines */
   error?: { message?: string; formatted?: string }
   /** cost-state lines: cumulative cost of the Claude Code process identified by startTime */

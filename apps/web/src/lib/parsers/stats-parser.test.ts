@@ -304,6 +304,7 @@ describe('parseStats', () => {
         skills: [],
         tasks: [],
         contextWindow: null,
+        events: [],
       })
 
       const result = await parseStats()
@@ -351,7 +352,7 @@ describe('parseStats', () => {
         tokensByModel: { 'claude-opus-5-5': usage },
         requests: requestsFromTokens('s1', { 'claude-opus-5-5': usage }),
         toolFrequency: {}, errors: [], models: ['claude-opus-5-5'],
-        agents: [], skills: [], tasks: [], contextWindow: null,
+        agents: [], skills: [], tasks: [], contextWindow: null, events: [],
       })
 
       const result = await parseStats()
@@ -834,7 +835,7 @@ describe('apiCalls and dailyModelUsage', () => {
       sessionId, projectPath: '/proj', projectName: 'proj', branch: null, isInteractive: true,
       turns: [], totalTokens: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
       tokensByModel, requests: requestsFromTokens(sessionId, tokensByModel), toolFrequency: {}, errors: [], models: [],
-      agents: [], skills: [], tasks: [], contextWindow: null,
+      agents: [], skills: [], tasks: [], contextWindow: null, events: [],
     }
   }
 
@@ -1050,7 +1051,7 @@ describe('cross-session requestId dedup', () => {
           cacheCreation5mInputTokens: 0, cacheCreation1hInputTokens: n, webSearchRequests: 0, webFetchRequests: 0,
         },
       })),
-      toolFrequency: {}, errors: [], models: [M], agents: [], skills: [], tasks: [], contextWindow: null,
+      toolFrequency: {}, errors: [], models: [M], agents: [], skills: [], tasks: [], contextWindow: null, events: [],
     }
   }
 

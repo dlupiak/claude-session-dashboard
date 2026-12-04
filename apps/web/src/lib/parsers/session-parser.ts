@@ -17,8 +17,10 @@ import type {
   RequestRecord,
   RequestUsage,
   ClaudeCodeCost,
+  SessionEvent,
 } from './types'
 import { discoverSubagentFiles } from './subagent-discovery'
+import { formatTokenCount } from '@/lib/utils/format'
 
 /** Tool names that dispatch a subagent (Task = legacy, Agent = 2.1.68+) */
 const AGENT_DISPATCH_TOOL_NAMES = new Set(['Task', 'Agent'])
@@ -185,6 +187,10 @@ export async function parseDetail(
   const contextSnapshots: ContextWindowSnapshot[] = []
   const compactions: CompactionEvent[] = []
   let assistantTurnIndex = 0
+
+  // Timeline events of this session; each PR once, at its first pr-link line
+  const events: SessionEvent[] = []
+  const seenPrKeys = new Set<string>()
 
   // Dedup for turn.tokens and agent progress tokens (first line per requestId)
   const seenRequestIds = new Set<string>()
@@ -482,6 +488,13 @@ export async function parseDetail(
       })
     }
 
+    const event = originSessionId ? null : toSessionEvent(msg)
+    if (event) {
+      const prKey = msg.type === 'pr-link' ? (msg.prUrl ?? `${msg.prRepository}#${msg.prNumber}`) : undefined
+      if (!prKey || !seenPrKeys.has(prKey)) events.push(event)
+      if (prKey) seenPrKeys.add(prKey)
+    }
+
     // Collect errors from system messages
     if (msg.type === 'system' && msg.level === 'error') {
       errors.push({
@@ -630,6 +643,7 @@ export async function parseDetail(
     skills,
     tasks,
     contextWindow,
+    events: events.sort((a, b) => a.timestamp.localeCompare(b.timestamp)),
     requests,
     ...(ownTokensByModel && { ownTokensByModel }),
     ...(parentSession && { parentSession }),
@@ -887,6 +901,37 @@ function toRequestUsage(u: RawUsage): RequestUsage {
   const thinking = u.output_tokens_details?.thinking_tokens
   if (typeof thinking === 'number') usage.thinkingTokens = thinking
   return usage
+}
+
+const HOOK_FAILURE_TYPE = /error|fail|block|cancel|timeout/i
+
+/** Timeline event for a pr-link, compact_boundary, model_refusal_fallback or failed hook line; null otherwise. Never copies transcript text. */
+export function toSessionEvent(msg: RawJsonlMessage): SessionEvent | null {
+  const timestamp = msg.timestamp ?? ''
+  if (msg.type === 'pr-link' && (msg.prUrl || msg.prNumber !== undefined)) {
+    const label = `PR #${msg.prNumber ?? '?'}${msg.prRepository ? ` (${msg.prRepository})` : ''}`
+    const url = msg.prUrl && /^https?:\/\//.test(msg.prUrl) ? msg.prUrl : undefined
+    return { kind: 'pull-request', timestamp, label, ...(url && { url }) }
+  }
+  if (msg.type === 'system' && msg.subtype === 'compact_boundary' && msg.compactMetadata) {
+    const { trigger = 'unknown', preTokens = 0, postTokens = 0 } = msg.compactMetadata
+    const label = `${trigger.charAt(0).toUpperCase()}${trigger.slice(1)} compaction ${formatTokenCount(preTokens)} → ${formatTokenCount(postTokens)}`
+    return { kind: 'compaction', timestamp, label }
+  }
+  if (msg.type === 'system' && msg.subtype === 'model_refusal_fallback') {
+    const short = (m?: string): string => (m ?? 'unknown').replace(/^claude-/, '')
+    const category = msg.apiRefusalCategory ? ` (${msg.apiRefusalCategory})` : ''
+    const label = `Refusal${category}: ${short(msg.originalModel)} → ${short(msg.fallbackModel)}`
+    return { kind: 'refusal', timestamp, label }
+  }
+  const a = msg.attachment
+  if (msg.type === 'attachment' && a?.type?.startsWith('hook_')) {
+    const exitFailed = typeof a.exitCode === 'number' && a.exitCode !== 0
+    if (!exitFailed && !HOOK_FAILURE_TYPE.test(a.type)) return null
+    const reason = exitFailed ? `exit ${a.exitCode}` : a.type
+    return { kind: 'hook-failure', timestamp, label: `Hook failed: ${a.hookName ?? a.hookEvent ?? 'unknown'} (${reason})` }
+  }
+  return null
 }
 
 /** The line's sessionId when it is a non-empty id other than `ownSessionId` (history copied by a fork/resume). */

@@ -1,5 +1,5 @@
 import type { TooltipItem } from './timeline-types'
-import { shortenToolName } from './timeline-colors'
+import { EVENT_COLORS, shortenToolName } from './timeline-colors'
 import { formatDuration } from '@/lib/utils/format'
 import { formatTokenCount } from '@/lib/utils/format'
 import { format } from 'date-fns'
@@ -70,6 +70,17 @@ export function TimelineTooltip({ item, position }: Props) {
         <div>
           <div className="font-semibold text-red-400">{item.type}</div>
           <div className="max-w-48 truncate text-gray-400">{item.message}</div>
+          <div className="text-gray-500">
+            {format(new Date(item.timestamp), 'HH:mm:ss')}
+          </div>
+        </div>
+      )}
+      {item.kind === 'event' && (
+        <div>
+          <div className="font-semibold" style={{ color: EVENT_COLORS[item.eventKind] }}>
+            {item.label}
+          </div>
+          {item.url && <div className="max-w-64 truncate font-mono text-[10px] text-gray-400">{item.url}</div>}
           <div className="text-gray-500">
             {format(new Date(item.timestamp), 'HH:mm:ss')}
           </div>

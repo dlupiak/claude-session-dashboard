@@ -413,6 +413,7 @@ function createMockSessionDetail(overrides: Partial<SessionDetail> = {}): Sessio
     skills: [],
     tasks: [],
     contextWindow: null,
+    events: [],
     ...overrides,
   }
 }
