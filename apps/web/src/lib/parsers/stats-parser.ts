@@ -23,12 +23,12 @@ function extractDateString(isoOrDate: string): string {
   return isoOrDate.split('T')[0]
 }
 
-function emptyModelUsage(): ModelUsageEntry {
+export function emptyModelUsage(): ModelUsageEntry {
   return { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, apiCalls: 0 }
 }
 
 /** Sum tokens into target. apiCalls stays known only if every contributor has it. */
-function addModelUsage(target: ModelUsageEntry, source: TokenUsage | ModelUsageEntry): void {
+export function addModelUsage(target: ModelUsageEntry, source: TokenUsage | ModelUsageEntry): void {
   target.inputTokens += source.inputTokens
   target.outputTokens += source.outputTokens
   target.cacheReadInputTokens += source.cacheReadInputTokens
@@ -408,7 +408,7 @@ async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
 }
 
 /** Extract hour from session timestamps and increment hourCounts */
-function updateHourCounts(hourCounts: Record<string, number>, session: SessionSummary): void {
+export function updateHourCounts(hourCounts: Record<string, number>, session: SessionSummary): void {
   // Use startedAt for the hour bucket
   const startedAt = session.startedAt
   if (!startedAt) return

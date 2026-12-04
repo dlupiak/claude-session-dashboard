@@ -38,7 +38,7 @@ const EMPTY_TOKENS_BY_MODEL: Record<string, TokenUsage> = {}
 function StatsPage() {
   const { tab } = Route.useSearch()
   const navigate = Route.useNavigate()
-  const { data: stats, isLoading } = useQuery(statsQuery)
+  const { data: stats, isLoading } = useQuery(statsQuery({}))
 
   // Convert stats.modelUsage to Record<string, TokenUsage> for cost calculation
   // All hooks must be called before any early returns
