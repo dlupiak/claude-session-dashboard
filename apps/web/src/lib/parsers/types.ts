@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-// --- Session summary (derived from first/last N lines of JSONL) ---
+// --- Session summary (timestamps/metadata from head/tail lines of JSONL; counts from one full streaming pass) ---
 
 export interface SessionSummary {
   sessionId: string
@@ -29,6 +29,8 @@ export interface SessionSummary {
   sourcePlatform?: 'windows' | 'wsl' | 'macos' | 'linux'
   /** Whether this is an interactive (human-driven) session vs a task/subagent session */
   isInteractive: boolean
+  /** User-set session title (custom-title.json, else last `custom-title` transcript record) */
+  title?: string | null
 }
 
 // --- Session detail (full streaming parse) ---
@@ -249,6 +251,12 @@ export interface SessionError {
   type: string
   /** Tool that produced the error (tool_result errors only) */
   toolName?: string
+  /** JSONL record uuid; for an API retry episode, the first attempt's uuid */
+  uuid?: string
+  /** tool_use_id of the failed tool call (tool_result errors only) */
+  toolUseId?: string
+  /** API retry episodes: last retryAttempt in the chain (times the request was retried) */
+  retries?: number
 }
 
 // --- Stats cache (from ~/.claude/stats-cache.json) ---
@@ -323,15 +331,6 @@ export type DailyActivity = z.infer<typeof DailyActivitySchema>
 export type DailyModelTokens = z.infer<typeof DailyModelTokensSchema>
 export type ModelUsage = z.infer<typeof ModelUsageSchema>
 export type DailyModelUsage = z.infer<typeof DailyModelUsageSchema>
-
-// --- History (from ~/.claude/history.jsonl) ---
-
-export interface HistoryEntry {
-  display: string
-  timestamp: number
-  project: string
-  sessionId: string
-}
 
 // --- JSONL message types (raw file format) ---
 

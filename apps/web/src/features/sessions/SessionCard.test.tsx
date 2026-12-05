@@ -67,4 +67,29 @@ describe('SessionCard', () => {
     )
     expect(container.textContent).not.toContain(mockSession.sessionId)
   })
+
+  it('shows the title as heading and the project name below it', () => {
+    render(
+      <PrivacyProvider>
+        <SessionCard session={{ ...mockSession, title: 'Refactor auth flow' }} />
+      </PrivacyProvider>
+    )
+    expect(screen.getByRole('heading').textContent).toBe('Refactor auth flow')
+    expect(screen.getByText('my-app')).toBeTruthy()
+  })
+
+  it('hides the title in privacy mode', () => {
+    localStorage.setItem('claude-dashboard:privacy-mode', 'true')
+    try {
+      const { container } = render(
+        <PrivacyProvider>
+          <SessionCard session={{ ...mockSession, title: 'Refactor auth flow' }} />
+        </PrivacyProvider>
+      )
+      expect(container.textContent).not.toContain('Refactor auth flow')
+      expect(container.textContent).not.toContain('my-app')
+    } finally {
+      localStorage.removeItem('claude-dashboard:privacy-mode')
+    }
+  })
 })

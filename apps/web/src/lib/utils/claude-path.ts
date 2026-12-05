@@ -23,20 +23,12 @@ export function getStatsPath(): string {
   return path.join(CLAUDE_DIR, 'stats-cache.json')
 }
 
-export function getHistoryPath(): string {
-  return path.join(CLAUDE_DIR, 'history.jsonl')
-}
-
 export function getProjectsDirFor(source: DataSource): string {
   return path.join(source.claudeDir, 'projects')
 }
 
 export function getStatsPathFor(source: DataSource): string {
   return path.join(source.claudeDir, 'stats-cache.json')
-}
-
-export function getHistoryPathFor(source: DataSource): string {
-  return path.join(source.claudeDir, 'history.jsonl')
 }
 
 export function getClaudeSettingsPath(): string {

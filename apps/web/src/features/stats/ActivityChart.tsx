@@ -8,12 +8,15 @@ import {
   CartesianGrid,
 } from 'recharts'
 import type { DailyActivity } from '@/lib/parsers/types'
-import { format } from 'date-fns'
+import { format, parseISO } from 'date-fns'
+import { fillMissingDays } from './fill-days'
 
 export function ActivityChart({ data }: { data: DailyActivity[] }) {
-  const chartData = data.map((d) => ({
-    ...d,
-    dateLabel: format(new Date(d.date), 'MMM d'),
+  const chartData = fillMissingDays(data, (date) => ({
+    date,
+    messageCount: 0,
+    sessionCount: 0,
+    toolCallCount: 0,
   }))
 
   return (
@@ -28,7 +31,8 @@ export function ActivityChart({ data }: { data: DailyActivity[] }) {
           <BarChart data={chartData}>
             <CartesianGrid strokeDasharray="3 3" stroke="var(--color-gray-800)" />
             <XAxis
-              dataKey="dateLabel"
+              dataKey="date"
+              tickFormatter={(date: string) => format(parseISO(date), 'MMM d')}
               tick={{ fill: 'var(--color-gray-500)', fontSize: 10 }}
               tickLine={false}
             />
@@ -38,6 +42,7 @@ export function ActivityChart({ data }: { data: DailyActivity[] }) {
               axisLine={false}
             />
             <Tooltip
+              labelFormatter={(date) => format(parseISO(String(date)), 'MMM d, yyyy')}
               contentStyle={{
                 backgroundColor: 'var(--color-gray-900)',
                 border: '1px solid var(--color-gray-700)',

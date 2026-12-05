@@ -1,5 +1,6 @@
 import { DEFAULT_PRICING, normalizeModelId } from '@/features/settings/settings.types'
 import type { StatsCache } from '@/lib/parsers/types'
+import type { RangedStats } from './stats-range'
 
 export interface ModelBreakdownRow {
   modelId: string
@@ -15,7 +16,7 @@ export interface ModelBreakdownRow {
 export interface CacheEfficiency {
   cacheReadTokens: number
   cacheWriteTokens: number
-  /** 0..1, null when cacheRead + input === 0 */
+  /** 0..1 = cacheRead / (cacheRead + input + cacheWrite); null when that sum is 0 */
   hitRatio: number | null
 }
 
@@ -56,10 +57,33 @@ export function computeCacheEfficiency(stats: StatsCache): CacheEfficiency {
     cacheReadTokens += usage.cacheReadInputTokens
     cacheWriteTokens += usage.cacheCreationInputTokens
   }
-  const denominator = cacheReadTokens + input
+  const denominator = cacheReadTokens + input + cacheWriteTokens
   return {
     cacheReadTokens,
     cacheWriteTokens,
     hitRatio: denominator === 0 ? null : cacheReadTokens / denominator,
   }
+}
+
+export interface TokenTotals {
+  inputOutput: number
+  includingCache: number
+}
+
+export function computeTokenTotals(stats: RangedStats): TokenTotals {
+  let inputOutput = 0
+  let cache = 0
+  for (const m of Object.values(stats.modelUsage)) {
+    inputOutput += m.inputTokens + m.outputTokens
+    cache += m.cacheReadInputTokens + m.cacheCreationInputTokens
+  }
+  // Ranged: modelUsage only covers days with a per-type split, but
+  // dailyModelTokens (input+output) is complete for every day.
+  if (stats.rangeCoverage) {
+    inputOutput = stats.dailyModelTokens.reduce(
+      (sum, d) => sum + Object.values(d.tokensByModel).reduce((a, b) => a + b, 0),
+      0,
+    )
+  }
+  return { inputOutput, includingCache: inputOutput + cache }
 }

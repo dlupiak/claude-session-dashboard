@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildModelBreakdown, computeCacheEfficiency } from './model-breakdown'
+import { buildModelBreakdown, computeCacheEfficiency, computeTokenTotals } from './model-breakdown'
 import type { ModelUsage, StatsCache } from '@/lib/parsers/types'
 
 function stats(modelUsage: ModelUsage): StatsCache {
@@ -97,15 +97,15 @@ describe('buildModelBreakdown', () => {
 })
 
 describe('computeCacheEfficiency', () => {
-  it('computes hit ratio as read / (read + input) across models', () => {
+  it('computes hit ratio as read / (read + input + write) across models', () => {
     const result = computeCacheEfficiency(
-      stats({ a: usage(60, 0, 200, 7), b: usage(40, 0, 100, 3) }),
+      stats({ a: usage(60, 0, 200, 70), b: usage(40, 0, 100, 30) }),
     )
-    expect(result).toEqual({ cacheReadTokens: 300, cacheWriteTokens: 10, hitRatio: 0.75 })
+    expect(result).toEqual({ cacheReadTokens: 300, cacheWriteTokens: 100, hitRatio: 0.6 })
   })
 
-  it('returns null ratio (not NaN) when read and input are both 0', () => {
-    const result = computeCacheEfficiency(stats({ a: usage(0, 10, 0, 5) }))
+  it('returns null ratio (not NaN) when read, input and write are all 0', () => {
+    const result = computeCacheEfficiency(stats({ a: usage(0, 10, 0, 0) }))
     expect(result.hitRatio).toBeNull()
   })
 
@@ -115,5 +115,26 @@ describe('computeCacheEfficiency', () => {
       cacheWriteTokens: 0,
       hitRatio: null,
     })
+  })
+})
+
+describe('computeTokenTotals', () => {
+  it('all-time: sums modelUsage input+output; includingCache adds read+write', () => {
+    const result = computeTokenTotals(
+      stats({ a: usage(1, 2, 30, 40), b: usage(10, 20, 300, 400) }),
+    )
+    expect(result).toEqual({ inputOutput: 33, includingCache: 33 + 330 + 440 })
+  })
+
+  it('ranged: uses dailyModelTokens for inputOutput and adds modelUsage cache', () => {
+    const result = computeTokenTotals({
+      ...stats({ a: usage(1, 2, 30, 40) }),
+      dailyModelTokens: [
+        { date: '2026-11-01', tokensByModel: { a: 100, b: 50 } },
+        { date: '2026-11-02', tokensByModel: { a: 3 } },
+      ],
+      rangeCoverage: { activeDays: 2, daysWithModelBreakdown: 1, tokensWithoutBreakdown: 150 },
+    })
+    expect(result).toEqual({ inputOutput: 153, includingCache: 153 + 70 })
   })
 })

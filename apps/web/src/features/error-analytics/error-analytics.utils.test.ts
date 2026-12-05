@@ -20,11 +20,12 @@ describe('aggregateErrors', () => {
     expect(byCategory.find((c) => c.category === 'Rejected')?.count).toBe(0)
   })
 
-  it('groups by UTC date, sorted ascending', () => {
+  it('groups by local date, sorted ascending', () => {
+    // No offset suffix => parsed as local time, so the test is TZ-independent.
     const { byDay } = aggregateErrors([
-      rec('2026-01-03T23:59:00Z', 'Other'),
-      rec('2026-01-01T10:00:00Z', 'Other'),
-      rec('2026-01-03T00:00:00Z', 'Timeout'),
+      rec('2026-01-03T23:59:00', 'Other'),
+      rec('2026-01-01T10:00:00', 'Other'),
+      rec('2026-01-03T00:00:00', 'Timeout'),
     ])
     expect(byDay).toEqual([
       { date: '2026-01-01', count: 1 },
@@ -42,9 +43,22 @@ describe('aggregateErrors', () => {
     const { byDay, byCategory } = aggregateErrors([
       rec('', 'Other'),
       rec('garbage', 'Other'),
-      rec('2026-01-01T10:00:00Z', 'Other'),
+      rec('2026-01-01T10:00:00', 'Other'),
     ])
     expect(byDay).toEqual([{ date: '2026-01-01', count: 1 }])
     expect(byCategory.find((c) => c.category === 'Other')?.count).toBe(3)
+  })
+})
+
+describe('aggregateErrors local-day bucketing around midnight', () => {
+  it('buckets 00:05 on day D to D and 23:55 on D-1 to D-1 (UTC-suffixed ISO)', () => {
+    const { byDay } = aggregateErrors([
+      rec(new Date(2026, 5, 15, 0, 5).toISOString(), 'Other'),
+      rec(new Date(2026, 5, 14, 23, 55).toISOString(), 'Other'),
+    ])
+    expect(byDay).toEqual([
+      { date: '2026-06-14', count: 1 },
+      { date: '2026-06-15', count: 1 },
+    ])
   })
 })

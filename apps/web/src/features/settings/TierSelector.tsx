@@ -14,6 +14,7 @@ export function TierSelector({ value, onChange }: TierSelectorProps) {
           <button
             key={tier.id}
             type="button"
+            aria-pressed={isSelected}
             onClick={() => onChange(tier.id)}
             className={`rounded-lg border px-3 py-2 text-left transition-colors ${
               isSelected
