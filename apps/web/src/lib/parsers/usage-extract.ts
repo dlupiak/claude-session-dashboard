@@ -134,6 +134,7 @@ export function parseContextSnapshot(msg: RawJsonlMessage, contentText: string):
       const group = classify(c.name, c.kind)
       if (group) categories.push({ name: c.name, tokens: c.tokens, group })
     }
+    if (!categories.length) return fromMarkdown(timestamp, contentText)
     const report: ContextUsageReport = {
       timestamp,
       model: u.model,

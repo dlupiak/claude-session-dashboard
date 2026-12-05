@@ -94,6 +94,15 @@ describe('parseContextSnapshot', () => {
     expect(r.percentage).toBe(19)
   })
 
+  it('structured: zero classified categories falls back to markdown', () => {
+    const r = parseContextSnapshot(
+      record({ ...STRUCTURED_USAGE, categories: [{ name: 'Mystery', tokens: 5, kind: 'weird' }] }),
+      MARKDOWN,
+    )!
+    expect(r.totalTokens).toBe(186900)
+    expect(r.categories.length).toBeGreaterThan(0)
+  })
+
   it('markdown: rows, deferred, unknown dropped, sub-tables', () => {
     const r = parseContextSnapshot(record(undefined), MARKDOWN)!
     expect(r.model).toBe('claude-opus-5-5')
