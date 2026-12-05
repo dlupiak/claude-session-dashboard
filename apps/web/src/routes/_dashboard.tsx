@@ -5,7 +5,7 @@ import { timeFilterSearchSchema } from '@/lib/filters/time-range'
 import type { TimeFilterSearch } from '@/lib/filters/time-range'
 
 /** Pages that render the time filter bar. New routes must opt in here. */
-const FILTER_BAR_PATHS = new Set(['/sessions', '/stats'])
+const FILTER_BAR_PATHS = new Set(['/sessions', '/stats', '/errors'])
 
 export const Route = createFileRoute('/_dashboard')({
   validateSearch: timeFilterSearchSchema,

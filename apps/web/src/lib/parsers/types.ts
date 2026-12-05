@@ -143,6 +143,12 @@ export interface SessionError {
   type: string
   /** Tool that produced the error (tool_result errors only) */
   toolName?: string
+  /** JSONL record uuid; for an API retry episode, the first attempt's uuid */
+  uuid?: string
+  /** tool_use_id of the failed tool call (tool_result errors only) */
+  toolUseId?: string
+  /** API retry episodes: last retryAttempt in the chain (times the request was retried) */
+  retries?: number
 }
 
 // --- Stats cache (from ~/.claude/stats-cache.json) ---
