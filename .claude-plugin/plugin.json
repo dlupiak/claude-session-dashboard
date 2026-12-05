@@ -1,0 +1,10 @@
+{
+  "name": "session-dashboard",
+  "version": "0.1.0",
+  "description": "Session timeline and stats panes inside Claude Code (read-only, local-only)",
+  "author": { "name": "Dmytro Lupiak" },
+  "homepage": "https://github.com/dlupiak/claude-session-dashboard",
+  "repository": "https://github.com/dlupiak/claude-session-dashboard",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
