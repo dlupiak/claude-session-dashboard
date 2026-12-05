@@ -160,6 +160,9 @@ function SessionDetailPage() {
           parentSession={detail.parentSession}
           projectPath={project}
           claudeCodeCost={detail.claudeCodeCost}
+          linesChanged={detail.linesChanged}
+          activeMs={activeMs}
+          apiCalls={detail.requests.filter((r) => !r.originSessionId).length}
         />
       </div>
 
