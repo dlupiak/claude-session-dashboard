@@ -18,7 +18,10 @@ import type {
   RequestUsage,
   ClaudeCodeCost,
   SessionEvent,
+  ContextUsageReport,
 } from './types'
+import { parseContextSnapshotWithSource, countPatchLines, estimateEditLines } from './usage-extract'
+import type { ParsedSnapshot } from './usage-extract'
 import { discoverSubagentFiles, readSubagentMeta } from './subagent-discovery'
 import type { SubagentMeta } from './subagent-discovery'
 import { formatTokenCount } from '@/lib/utils/format'
@@ -209,6 +212,10 @@ export async function parseDetail(
   const ownCostStates = new Map<number | string, RawJsonlMessage>()
   const foreignStartTimes = new Set<number | string>()
 
+  // Last parsed /context snapshot of this session; lines changed by own edit results
+  let heldSnapshot: ParsedSnapshot | null = null
+  const lines = createLineTally()
+
   const stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
   let lineNo = 0
@@ -235,6 +242,10 @@ export async function parseDetail(
         derivedFrom = { sessionId: parent.id, via: parent.via ?? 'unknown' }
       }
     }
+
+    // Not a `continue`: the /context record still becomes a turn below
+    const contextText = originSessionId ? null : contextCommandText(msg)
+    if (contextText) heldSnapshot = keepSnapshot(heldSnapshot, parseContextSnapshotWithSource(msg, contextText))
 
     // Legacy progress lines carry subagent API usage
     const progressMessage = msg.type === 'progress' ? msg.data?.message?.message : undefined
@@ -312,6 +323,7 @@ export async function parseDetail(
             input: block.input,
           })
           toolFrequency[block.name] = (toolFrequency[block.name] ?? 0) + 1
+          noteEditInput(lines, block.id, block.name, block.input)
 
           // Extract agent invocations from Task/Agent tool calls
           if (AGENT_DISPATCH_TOOL_NAMES.has(block.name) && block.input) {
@@ -433,6 +445,7 @@ export async function parseDetail(
         for (const block of content) {
           if (block.type !== 'tool_result') continue
           const toolUseId = block.tool_use_id ?? block.id
+          if (!originSessionId && toolUseId) tallyLines(lines, String(toolUseId), msg.toolUseResult, block.is_error)
           // Extract text from tool_result content (can be string or array)
           const resultText = extractToolResultText(block)
 
@@ -571,8 +584,15 @@ export async function parseDetail(
     }
   }
   for (const agentId of subagentFileMap.keys()) {
-    for (const record of subagentDetails.get(agentId)?.requests ?? []) {
+    const detail = subagentDetails.get(agentId)
+    for (const record of detail?.requests ?? []) {
       upsertRequest(requestMap, record)
+    }
+    if (detail?.lines.matched) {
+      lines.added += detail.lines.added
+      lines.removed += detail.lines.removed
+      lines.matched = true
+      lines.estimated ||= detail.lines.estimated
     }
   }
   // A readable subagent file is the complete source: progress records only count for agents without one
@@ -634,19 +654,19 @@ export async function parseDetail(
   const totalTokens = sumRequestTokens(requests)
   const tokensByModel = sumRequestTokensByModel(requests)
   const hasInherited = requests.some((r) => r.originSessionId)
-  const ownTokensByModel = hasInherited
-    ? sumRequestTokensByModel(requests.filter((r) => !r.originSessionId))
-    : undefined
+  const ownRequests = hasInherited ? requests.filter((r) => !r.originSessionId) : undefined
+  const ownTokensByModel = ownRequests && sumRequestTokensByModel(ownRequests)
+  const ownTokens = ownRequests && sumRequestTokens(ownRequests)
   const parentSession =
     derivedFrom ??
     (lastForeignSessionId ? { sessionId: lastForeignSessionId, via: 'history' } : undefined)
   const claudeCodeCost = buildClaudeCodeCost([...ownCostStates.values()], foreignStartTimes)
 
   // Build context window data
-  const contextWindow = buildContextWindowData(
-    contextSnapshots,
+  const contextWindow = withReportedContext(
+    buildContextWindowData(contextSnapshots, contextModelName, compactions),
+    heldSnapshot?.report ?? null,
     contextModelName,
-    compactions,
   )
 
   return {
@@ -668,8 +688,103 @@ export async function parseDetail(
     events: events.sort((a, b) => a.timestamp.localeCompare(b.timestamp)),
     requests,
     ...(ownTokensByModel && { ownTokensByModel }),
+    ...(ownTokens && { ownTokens }),
     ...(parentSession && { parentSession }),
     ...(claudeCodeCost && { claudeCodeCost }),
+    ...(lines.matched && {
+      linesChanged: { added: lines.added, removed: lines.removed, ...(lines.estimated && { estimated: true }) },
+    }),
+  }
+}
+
+// --- Usage parity helpers (/context snapshot, lines changed) ---
+
+interface LineTally {
+  added: number
+  removed: number
+  /** At least one edit result was counted */
+  matched: boolean
+  /** At least one count came from a tool_use input estimate (no toolUseResult) */
+  estimated: boolean
+  seen: Set<string>
+  /** Edit/MultiEdit/Write tool_use inputs by id, for results without toolUseResult */
+  editInputs: Map<string, { name: string; input: unknown }>
+}
+
+const EDIT_TOOL_NAMES = new Set(['Edit', 'MultiEdit', 'Write'])
+
+function createLineTally(): LineTally {
+  return { added: 0, removed: 0, matched: false, estimated: false, seen: new Set(), editInputs: new Map() }
+}
+
+function noteEditInput(tally: LineTally, id: string | undefined, name: string, input: unknown): void {
+  if (id && EDIT_TOOL_NAMES.has(name)) tally.editInputs.set(id, { name, input })
+}
+
+/**
+ * Adds an edit result's lines once per tool_use id: exact counts from `toolUseResult`, else (when it
+ * is absent, as in subagent transcripts) an estimate from the matching tool_use input. Errors never count.
+ */
+function tallyLines(tally: LineTally, toolUseId: string, toolUseResult: unknown, isError?: boolean): void {
+  if (tally.seen.has(toolUseId)) return
+  tally.seen.add(toolUseId)
+  if (isError) return
+  let r = countPatchLines(toolUseResult)
+  if (!r && toolUseResult == null) {
+    const use = tally.editInputs.get(toolUseId)
+    r = use ? estimateEditLines(use.name, use.input) : null
+    if (r) tally.estimated = true
+  }
+  if (!r) return
+  tally.added += r.added
+  tally.removed += r.removed
+  tally.matched = true
+}
+
+/**
+ * Later snapshot wins, except a markdown-derived one never replaces a structured one
+ * unless its timestamp is strictly newer (same /context echoed as a markdown record).
+ */
+function keepSnapshot(held: ParsedSnapshot | null, next: ParsedSnapshot | null): ParsedSnapshot | null {
+  if (!next) return held
+  if (!held?.structured || next.structured) return next
+  return Date.parse(next.report.timestamp) > Date.parse(held.report.timestamp) ? next : held
+}
+
+/**
+ * Output text of a `/context` command record: a system local_command record, or a legacy user
+ * record whose string content holds <local-command-stdout>. Null for anything else
+ * (api-request-blob echoes, assistant text quoting the heading).
+ */
+function contextCommandText(msg: RawJsonlMessage): string | null {
+  let text: unknown
+  if (msg.type === 'system' && msg.subtype === 'local_command') text = msg.content
+  else if (msg.type === 'user') {
+    const content: unknown = msg.message?.content
+    if (typeof content === 'string' && content.includes('<local-command-stdout>')) text = content
+  }
+  return typeof text === 'string' && text.includes('## Context Usage') ? text : null
+}
+
+/** Attaches the /context snapshot; builds a minimal window from it when no assistant usage exists. */
+function withReportedContext(
+  contextWindow: ContextWindowData | null,
+  reported: ContextUsageReport | null,
+  modelName: string,
+): ContextWindowData | null {
+  if (!reported) return contextWindow
+  if (contextWindow) return { ...contextWindow, reported }
+  return {
+    contextLimit: reported.maxTokens,
+    modelName: reported.model ?? modelName,
+    firstRequestSize: 0,
+    currentContextSize: reported.totalTokens,
+    messagesEstimate: 0,
+    freeSpace: Math.max(0, reported.maxTokens - reported.totalTokens),
+    usagePercent: reported.percentage,
+    snapshots: [],
+    compactions: [],
+    reported,
   }
 }
 
@@ -720,6 +835,7 @@ interface SubagentDetail {
   totalToolUseCount: number
   /** Distinct requests in this file (source 'subagent'). */
   requests: RequestRecord[]
+  lines: LineTally
 }
 
 /**
@@ -747,6 +863,7 @@ async function parseSubagentDetail(
   let model: string | undefined
   let totalToolUseCount = 0
   const requestMap: RequestMap = new Map()
+  const lines = createLineTally()
 
   const stream = fs.createReadStream(subagentFilePath, { encoding: 'utf-8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
@@ -784,6 +901,16 @@ async function parseSubagentDetail(
       }
     }
 
+    // Lines changed by this subagent's own edit results
+    if (msg.type === 'user' && Array.isArray(msg.message?.content) && !foreignSessionId(msg, sessionId)) {
+      for (const block of msg.message.content) {
+        const toolUseId = block.tool_use_id ?? block.id
+        if (block.type === 'tool_result' && toolUseId) {
+          tallyLines(lines, String(toolUseId), msg.toolUseResult, block.is_error)
+        }
+      }
+    }
+
     // Extract data from assistant messages
     if (msg.type === 'assistant' && msg.message) {
       // Extract model (use the first one found, which is the actual model)
@@ -813,6 +940,7 @@ async function parseSubagentDetail(
           if (block.type === 'tool_use' && block.name) {
             toolCalls[block.name] = (toolCalls[block.name] ?? 0) + 1
             totalToolUseCount++
+            noteEditInput(lines, block.id, block.name, block.input)
 
             // Legacy Skill tool_use blocks
             if (block.name === 'Skill') {
@@ -834,7 +962,7 @@ async function parseSubagentDetail(
   }
 
   const requests = Array.from(requestMap.values())
-  return { skills, tokens: sumRequestTokens(requests), toolCalls, model, totalToolUseCount, requests }
+  return { skills, tokens: sumRequestTokens(requests), toolCalls, model, totalToolUseCount, requests, lines }
 }
 
 // --- Context window helpers ---

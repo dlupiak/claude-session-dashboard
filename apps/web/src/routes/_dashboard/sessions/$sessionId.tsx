@@ -146,8 +146,9 @@ function SessionDetailPage() {
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
         <ContextWindowPanel
           contextWindow={detail.contextWindow}
-          tokens={detail.totalTokens}
-          requests={detail.requests}
+          tokens={detail.ownTokens ?? detail.totalTokens}
+          requests={detail.requests.filter((r) => !r.originSessionId)}
+          privacyMode={privacyMode}
         />
         <ToolUsagePanel toolFrequency={detail.toolFrequency} />
       </div>
@@ -160,6 +161,9 @@ function SessionDetailPage() {
           parentSession={detail.parentSession}
           projectPath={project}
           claudeCodeCost={detail.claudeCodeCost}
+          linesChanged={detail.linesChanged}
+          activeMs={activeMs}
+          apiCalls={detail.requests.filter((r) => !r.originSessionId).length}
         />
       </div>
 
