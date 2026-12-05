@@ -70,6 +70,7 @@ describe("parseDetail fork/resume lineage", () => {
       write([assistant("r1", 5, OWN), assistant("r2", 7)]),
     );
     expect(detail.ownTokensByModel).toBeUndefined();
+    expect(detail.ownTokens).toBeUndefined();
     expect(detail.parentSession).toBeUndefined();
     expect(detail.requests).toHaveLength(2);
     for (const r of detail.requests ?? [])
@@ -94,6 +95,8 @@ describe("parseDetail fork/resume lineage", () => {
     });
     expect(detail.ownTokensByModel?.[MODEL].outputTokens).toBe(5);
     expect(detail.ownTokensByModel?.[MODEL].inputTokens).toBe(10);
+    expect(detail.ownTokens?.outputTokens).toBe(5);
+    expect(detail.ownTokens?.inputTokens).toBe(10);
     expect(detail.tokensByModel[MODEL].outputTokens).toBe(305);
     expect(detail.tokensByModel[MODEL].inputTokens).toBe(30);
     expect(detail.parentSession).toEqual({
