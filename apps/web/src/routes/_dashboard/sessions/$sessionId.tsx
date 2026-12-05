@@ -12,6 +12,7 @@ import { CostSummaryLine } from '@/features/cost-estimation/CostSummaryLine'
 import { ActiveSessionBanner } from '@/features/session-detail/ActiveSessionBanner'
 import { useIsSessionActive } from '@/features/sessions/useIsSessionActive'
 import { formatDuration, formatDateTime } from '@/lib/utils/format'
+import { activeDurationMs, ACTIVE_TIME_HINT } from '@/lib/utils/active-time'
 import { sessionToJSON, downloadFile } from '@/lib/utils/export-utils'
 import { ExportDropdown } from '@/components/ExportDropdown'
 import { SessionIdDisplay } from '@/features/session-detail/SessionIdDisplay'
@@ -64,11 +65,15 @@ function SessionDetailPage() {
   }
 
   const startedAt = detail.turns[0]?.timestamp
-  const endedAt = detail.turns[detail.turns.length - 1]?.timestamp
-  const durationMs =
-    startedAt && endedAt
-      ? new Date(endedAt).getTime() - new Date(startedAt).getTime()
-      : 0
+  const timestampsMs = [
+    ...detail.turns.map((t) => Date.parse(t.timestamp)),
+    ...detail.requests.map((r) => Date.parse(r.timestamp)),
+  ].filter(Number.isFinite)
+  // reduce, not Math.max(...): spread can overflow the call stack on huge sessions
+  const durationMs = timestampsMs.length
+    ? timestampsMs.reduce((a, b) => Math.max(a, b)) - timestampsMs.reduce((a, b) => Math.min(a, b))
+    : 0
+  const activeMs = activeDurationMs(timestampsMs)
 
   return (
     <div>
@@ -93,8 +98,12 @@ function SessionDetailPage() {
               <span className="font-mono">{anonymizeBranch(detail.branch)}</span>
             )}
             {startedAt && <span>{formatDateTime(startedAt)}</span>}
-            <span>{formatDuration(durationMs)}</span>
-            <span>{detail.turns.length} turns</span>
+            <span title={`${ACTIVE_TIME_HINT}. Wall-clock: ${formatDuration(durationMs)}`}>
+              {formatDuration(activeMs)} active
+            </span>
+            <span title="Transcript records shown in the timeline">
+              {detail.turns.length} {detail.turns.length === 1 ? 'record' : 'records'}
+            </span>
             <CostSummaryLine
               tokensByModel={detail.ownTokensByModel ?? detail.tokensByModel}
               ownOnly={detail.ownTokensByModel !== undefined}

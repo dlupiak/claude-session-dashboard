@@ -104,17 +104,6 @@ export function isDayInRange(day: string, r: ResolvedTimeRange): boolean {
   return r.startDay <= day && day <= r.endDay
 }
 
-/** Session duration clipped to the range; full duration when unranged. Never negative. */
-export function clipDurationMs(
-  s: { startedAt: string; lastActiveAt: string },
-  r: ResolvedTimeRange | null,
-): number {
-  const start = Date.parse(s.startedAt)
-  const end = Date.parse(s.lastActiveAt)
-  const ms = r ? Math.min(end, r.endMs) - Math.max(start, r.startMs) : end - start
-  return Number.isFinite(ms) ? Math.max(0, ms) : 0
-}
-
 /** IANA zone used for local-day bucketing (server and browser are the same machine). */
 export function localTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time'

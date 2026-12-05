@@ -7,7 +7,6 @@ import {
   pickTimeRange,
   buildFilterSearch,
   toLocalDay,
-  clipDurationMs,
   localTimeZone,
 } from './time-range'
 import type { ResolvedTimeRange } from './time-range'
@@ -220,42 +219,6 @@ describe('rolling 24h preset', () => {
     expect(twoHAgo >= range.startMs && twoHAgo <= range.endMs).toBe(true)
     expect(thirtyHAgo >= range.startMs).toBe(false)
     expect(isDayInRange(toLocalDay(thirtyHAgo), range)).toBe(true)
-  })
-})
-
-describe('clipDurationMs', () => {
-  const H = 3_600_000
-  const t = (h: number) => new Date(2026, 2, 10, h).toISOString()
-  const s = { startedAt: t(2), lastActiveAt: t(10) }
-  const mk = (startH: number, endH: number): ResolvedTimeRange => ({
-    startMs: new Date(2026, 2, 10, startH).getTime(),
-    endMs: new Date(2026, 2, 10, endH).getTime(),
-    startDay: '2026-03-10',
-    endDay: '2026-03-10',
-  })
-
-  it('returns the full duration when unranged', () => {
-    expect(clipDurationMs(s, null)).toBe(8 * H)
-  })
-  it('returns the full duration when the range contains the session', () => {
-    expect(clipDurationMs(s, mk(0, 23))).toBe(8 * H)
-  })
-  it('clips a session that started before the range', () => {
-    expect(clipDurationMs(s, mk(6, 23))).toBe(4 * H)
-  })
-  it('clips a session that ended after the range', () => {
-    expect(clipDurationMs(s, mk(0, 5))).toBe(3 * H)
-  })
-  it('clips both sides', () => {
-    expect(clipDurationMs(s, mk(4, 6))).toBe(2 * H)
-  })
-  it('returns 0 (never negative) when disjoint', () => {
-    expect(clipDurationMs(s, mk(12, 20))).toBe(0)
-    expect(clipDurationMs(s, mk(0, 1))).toBe(0)
-  })
-  it('handles an open-ended (-Infinity) start', () => {
-    const r = { ...mk(0, 5), startMs: -Infinity }
-    expect(clipDurationMs(s, r)).toBe(3 * H)
   })
 })
 
