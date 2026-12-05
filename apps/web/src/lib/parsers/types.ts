@@ -245,8 +245,8 @@ export interface SessionDetail {
   parentSession?: { sessionId: string; via: string }
   /** Claude Code's own reported cost; absent when the transcript has no own cost-state record. */
   claudeCodeCost?: ClaudeCodeCost
-  /** approx., Edit/Write/MultiEdit results incl. subagents; absent when no edit result matched */
-  linesChanged?: { added: number; removed: number }
+  /** approx., Edit/Write/MultiEdit results incl. subagents; `estimated` when any count came from tool_use inputs (no toolUseResult); absent when no edit result matched */
+  linesChanged?: { added: number; removed: number; estimated?: boolean }
 }
 
 /** Claude Code's own cost (`cost-state` records): last record per process, summed over processes. */

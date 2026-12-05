@@ -15,8 +15,8 @@ interface CostEstimationPanelProps {
   projectPath?: string
   /** Claude Code's own reported cost, shown beside (never replacing) the estimate. */
   claudeCodeCost?: ClaudeCodeCost
-  /** Lines added/removed by Edit/Write/MultiEdit (approximate). */
-  linesChanged?: { added: number; removed: number }
+  /** Lines added/removed by Edit/Write/MultiEdit (approximate; `estimated` = some from tool inputs). */
+  linesChanged?: { added: number; removed: number; estimated?: boolean }
   activeMs?: number
   /** This session's own API request count. */
   apiCalls?: number
@@ -44,6 +44,9 @@ export function CostEstimationPanel({
   const catTokens = sumCategoryTokens(ownTokensByModel ?? tokensByModel)
   const cacheHit = cacheHitPercent(catTokens)
   const showLines = linesChanged !== undefined && linesChanged.added + linesChanged.removed > 0
+  const linesNote = linesChanged?.estimated
+    ? 'Edit/Write results; subagent edits estimated from tool inputs; Bash edits not counted'
+    : 'Edit/Write/MultiEdit only, Bash edits not counted'
   const parentLink = parentSession && (
     <Link
       to="/sessions/$sessionId"
@@ -128,7 +131,9 @@ export function CostEstimationPanel({
           </span>
         )}
         {showLines && (
-          <span title="Counted from Edit/Write/MultiEdit results; Bash edits not counted">
+          <span
+            title={linesChanged.estimated ? linesNote : 'Counted from Edit/Write/MultiEdit results; Bash edits not counted'}
+          >
             <span className="font-mono text-emerald-400">+{linesChanged.added}</span>{' '}
             <span className="font-mono text-red-400">&minus;{linesChanged.removed}</span> lines*
           </span>
@@ -164,7 +169,7 @@ export function CostEstimationPanel({
       {/* Footer */}
       {showLines && (
         <p className="mt-3 text-[10px] text-gray-600">
-          * approx: Edit/Write/MultiEdit only, Bash edits not counted
+          * approx: {linesNote}
         </p>
       )}
       <div

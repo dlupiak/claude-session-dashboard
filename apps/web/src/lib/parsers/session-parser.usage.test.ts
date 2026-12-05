@@ -48,6 +48,33 @@ function editResult(toolUseId: string, toolUseResult: unknown, sessionId?: strin
   })
 }
 
+function toolUse(id: string, name: string, input: unknown, sessionId?: string): string {
+  return JSON.stringify({
+    type: 'assistant',
+    timestamp: '2026-01-01T10:00:00Z',
+    ...(sessionId !== undefined && { sessionId }),
+    requestId: `req-${id}`,
+    message: {
+      id: `msg-${id}`,
+      model: 'claude-opus-4-6',
+      content: [{ type: 'tool_use', id, name, input }],
+      usage: { input_tokens: 10, output_tokens: 5 },
+    },
+  })
+}
+
+/** Subagent-style tool_result: no toolUseResult field. */
+function bareResult(toolUseId: string, isError = false): string {
+  return JSON.stringify({
+    type: 'user',
+    timestamp: '2026-01-01T10:00:01Z',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'ok', ...(isError && { is_error: true }) }],
+    },
+  })
+}
+
 const patch = (lines: string[]) => ({ structuredPatch: [{ lines }] })
 
 describe('parseDetail usage parity', () => {
@@ -180,6 +207,49 @@ describe('parseDetail usage parity', () => {
     const d = await parse([
       editResult('t1', 'Error: String to replace not found'),
       editResult('t2', { stdout: 'x' }),
+    ])
+    expect(d.linesChanged).toBeUndefined()
+  })
+  it('estimates subagent edits from tool_use input when toolUseResult is missing', async () => {
+    const d = await parse([assistant('r1')], {
+      a1: [
+        toolUse('e1', 'Edit', { file_path: '/f', old_string: 'a', new_string: 'b\nc' }),
+        bareResult('e1'),
+        toolUse('w1', 'Write', { file_path: '/g', content: 'x\ny\nz\n' }),
+        bareResult('w1'),
+      ],
+    })
+    expect(d.linesChanged).toEqual({ added: 5, removed: 1, estimated: true })
+  })
+
+  it('does not count errored subagent edits', async () => {
+    const d = await parse([assistant('r1')], {
+      a1: [toolUse('e1', 'Edit', { old_string: 'a', new_string: 'b' }), bareResult('e1', true)],
+    })
+    expect(d.linesChanged).toBeUndefined()
+  })
+
+  it('prefers exact toolUseResult over input estimate', async () => {
+    const d = await parse([
+      toolUse('e1', 'Edit', { old_string: 'a\nb\nc', new_string: 'd' }),
+      editResult('e1', patch(['+d', '-a'])),
+    ])
+    expect(d.linesChanged).toEqual({ added: 1, removed: 1 })
+  })
+
+  it('falls back to estimate in main transcript when toolUseResult is missing', async () => {
+    const d = await parse([toolUse('e1', 'Edit', { old_string: 'a', new_string: 'b' }), bareResult('e1')])
+    expect(d.linesChanged).toEqual({ added: 1, removed: 1, estimated: true })
+  })
+
+  it('does not estimate errored main edit with string toolUseResult', async () => {
+    const d = await parse([
+      toolUse('e1', 'Edit', { old_string: 'a', new_string: 'b' }),
+      JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'x', is_error: true }] },
+        toolUseResult: 'Error: String to replace not found',
+      }),
     ])
     expect(d.linesChanged).toBeUndefined()
   })

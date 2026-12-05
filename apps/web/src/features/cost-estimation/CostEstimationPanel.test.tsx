@@ -33,3 +33,18 @@ describe('CostEstimationPanel request count', () => {
     expect(screen.queryByText('req', { exact: false })).toBeNull()
   })
 })
+
+describe('CostEstimationPanel lines note', () => {
+  const NOTE = 'Edit/Write results; subagent edits estimated from tool inputs; Bash edits not counted'
+
+  it('mentions subagent estimation when lines are estimated', () => {
+    render(<CostEstimationPanel tokensByModel={TOKENS} linesChanged={{ added: 5, removed: 1, estimated: true }} />)
+    expect(screen.getByText(NOTE, { exact: false })).toBeTruthy()
+    expect(screen.getByTitle(NOTE)).toBeTruthy()
+  })
+
+  it('keeps the plain note when lines are exact', () => {
+    render(<CostEstimationPanel tokensByModel={TOKENS} linesChanged={{ added: 5, removed: 1 }} />)
+    expect(screen.queryByText(NOTE, { exact: false })).toBeNull()
+  })
+})

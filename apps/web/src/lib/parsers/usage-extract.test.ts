@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { countPatchLines, parseContextSnapshot, parseTokenCell } from './usage-extract'
+import { countPatchLines, estimateEditLines, parseContextSnapshot, parseTokenCell } from './usage-extract'
 import type { RawJsonlMessage } from './types'
 
 const CATEGORIES = [
@@ -192,5 +192,32 @@ describe('countPatchLines', () => {
       added: 1,
       removed: 0,
     })
+  })
+})
+
+describe('estimateEditLines', () => {
+  it('Edit counts old/new string lines', () => {
+    expect(estimateEditLines('Edit', { old_string: 'a\nb', new_string: 'a\nb\nc\n' })).toEqual({ added: 3, removed: 2 })
+  })
+  it('Edit with empty old_string counts nothing removed', () => {
+    expect(estimateEditLines('Edit', { old_string: '', new_string: 'x' })).toEqual({ added: 1, removed: 0 })
+  })
+  it('MultiEdit sums edits', () => {
+    expect(
+      estimateEditLines('MultiEdit', {
+        edits: [
+          { old_string: 'a', new_string: 'b\nc' },
+          { old_string: 'd\ne', new_string: '' },
+        ],
+      }),
+    ).toEqual({ added: 2, removed: 3 })
+  })
+  it('Write counts content as added', () => {
+    expect(estimateEditLines('Write', { content: 'a\nb\n' })).toEqual({ added: 2, removed: 0 })
+  })
+  it('null for other tools or malformed input', () => {
+    expect(estimateEditLines('Bash', { command: 'x' })).toBeNull()
+    expect(estimateEditLines('Edit', undefined)).toBeNull()
+    expect(estimateEditLines('Edit', { old_string: 1 })).toBeNull()
   })
 })

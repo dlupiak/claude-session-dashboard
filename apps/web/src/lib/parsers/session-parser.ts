@@ -20,7 +20,7 @@ import type {
   SessionEvent,
   ContextUsageReport,
 } from './types'
-import { parseContextSnapshotWithSource, countPatchLines } from './usage-extract'
+import { parseContextSnapshotWithSource, countPatchLines, estimateEditLines } from './usage-extract'
 import type { ParsedSnapshot } from './usage-extract'
 import { discoverSubagentFiles, readSubagentMeta } from './subagent-discovery'
 import type { SubagentMeta } from './subagent-discovery'
@@ -323,6 +323,7 @@ export async function parseDetail(
             input: block.input,
           })
           toolFrequency[block.name] = (toolFrequency[block.name] ?? 0) + 1
+          noteEditInput(lines, block.id, block.name, block.input)
 
           // Extract agent invocations from Task/Agent tool calls
           if (AGENT_DISPATCH_TOOL_NAMES.has(block.name) && block.input) {
@@ -444,7 +445,7 @@ export async function parseDetail(
         for (const block of content) {
           if (block.type !== 'tool_result') continue
           const toolUseId = block.tool_use_id ?? block.id
-          if (!originSessionId && toolUseId) tallyLines(lines, String(toolUseId), msg.toolUseResult)
+          if (!originSessionId && toolUseId) tallyLines(lines, String(toolUseId), msg.toolUseResult, block.is_error)
           // Extract text from tool_result content (can be string or array)
           const resultText = extractToolResultText(block)
 
@@ -591,6 +592,7 @@ export async function parseDetail(
       lines.added += detail.lines.added
       lines.removed += detail.lines.removed
       lines.matched = true
+      lines.estimated ||= detail.lines.estimated
     }
   }
   // A readable subagent file is the complete source: progress records only count for agents without one
@@ -688,7 +690,9 @@ export async function parseDetail(
     ...(ownTokensByModel && { ownTokensByModel }),
     ...(parentSession && { parentSession }),
     ...(claudeCodeCost && { claudeCodeCost }),
-    ...(lines.matched && { linesChanged: { added: lines.added, removed: lines.removed } }),
+    ...(lines.matched && {
+      linesChanged: { added: lines.added, removed: lines.removed, ...(lines.estimated && { estimated: true }) },
+    }),
   }
 }
 
@@ -699,18 +703,37 @@ interface LineTally {
   removed: number
   /** At least one edit result was counted */
   matched: boolean
+  /** At least one count came from a tool_use input estimate (no toolUseResult) */
+  estimated: boolean
   seen: Set<string>
+  /** Edit/MultiEdit/Write tool_use inputs by id, for results without toolUseResult */
+  editInputs: Map<string, { name: string; input: unknown }>
 }
+
+const EDIT_TOOL_NAMES = new Set(['Edit', 'MultiEdit', 'Write'])
 
 function createLineTally(): LineTally {
-  return { added: 0, removed: 0, matched: false, seen: new Set() }
+  return { added: 0, removed: 0, matched: false, estimated: false, seen: new Set(), editInputs: new Map() }
 }
 
-/** Adds an edit result's lines once per tool_use id. */
-function tallyLines(tally: LineTally, toolUseId: string, toolUseResult: unknown): void {
+function noteEditInput(tally: LineTally, id: string | undefined, name: string, input: unknown): void {
+  if (id && EDIT_TOOL_NAMES.has(name)) tally.editInputs.set(id, { name, input })
+}
+
+/**
+ * Adds an edit result's lines once per tool_use id: exact counts from `toolUseResult`, else (when it
+ * is absent, as in subagent transcripts) an estimate from the matching tool_use input. Errors never count.
+ */
+function tallyLines(tally: LineTally, toolUseId: string, toolUseResult: unknown, isError?: boolean): void {
   if (tally.seen.has(toolUseId)) return
   tally.seen.add(toolUseId)
-  const r = countPatchLines(toolUseResult)
+  if (isError) return
+  let r = countPatchLines(toolUseResult)
+  if (!r && toolUseResult == null) {
+    const use = tally.editInputs.get(toolUseId)
+    r = use ? estimateEditLines(use.name, use.input) : null
+    if (r) tally.estimated = true
+  }
   if (!r) return
   tally.added += r.added
   tally.removed += r.removed
@@ -881,7 +904,9 @@ async function parseSubagentDetail(
     if (msg.type === 'user' && Array.isArray(msg.message?.content) && !foreignSessionId(msg, sessionId)) {
       for (const block of msg.message.content) {
         const toolUseId = block.tool_use_id ?? block.id
-        if (block.type === 'tool_result' && toolUseId) tallyLines(lines, String(toolUseId), msg.toolUseResult)
+        if (block.type === 'tool_result' && toolUseId) {
+          tallyLines(lines, String(toolUseId), msg.toolUseResult, block.is_error)
+        }
       }
     }
 
@@ -914,6 +939,7 @@ async function parseSubagentDetail(
           if (block.type === 'tool_use' && block.name) {
             toolCalls[block.name] = (toolCalls[block.name] ?? 0) + 1
             totalToolUseCount++
+            noteEditInput(lines, block.id, block.name, block.input)
 
             // Legacy Skill tool_use blocks
             if (block.name === 'Skill') {

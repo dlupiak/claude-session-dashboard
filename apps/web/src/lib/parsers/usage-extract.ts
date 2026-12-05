@@ -179,8 +179,7 @@ export function countPatchLines(toolUseResult: unknown): { added: number; remove
   if (typeof toolUseResult !== 'object' || toolUseResult === null) return null
   const r = toolUseResult as { type?: unknown; content?: unknown; structuredPatch?: unknown }
   if (r.type === 'create' && typeof r.content === 'string') {
-    const c = r.content
-    return { added: c === '' ? 0 : c.split('\n').length - (c.endsWith('\n') ? 1 : 0), removed: 0 }
+    return { added: lineCount(r.content), removed: 0 }
   }
   if (!Array.isArray(r.structuredPatch)) return null
   let added = 0
@@ -193,6 +192,38 @@ export function countPatchLines(toolUseResult: unknown): { added: number; remove
       if (l.startsWith('+')) added++
       else if (l.startsWith('-')) removed++
     }
+  }
+  return { added, removed }
+}
+
+/** '' -> 0; a trailing newline doesn't start a new line. */
+function lineCount(s: string): number {
+  return s === '' ? 0 : s.split('\n').length - (s.endsWith('\n') ? 1 : 0)
+}
+
+function stringEdit(e: unknown): { added: number; removed: number } | null {
+  const { old_string: o, new_string: n } = (e ?? {}) as { old_string?: unknown; new_string?: unknown }
+  return typeof o === 'string' && typeof n === 'string' ? { added: lineCount(n), removed: lineCount(o) } : null
+}
+
+/**
+ * Estimated added/removed lines from an Edit/MultiEdit/Write tool_use input, for results that carry
+ * no `toolUseResult` (subagent transcripts). Edit with replace_all counts one occurrence; Write counts
+ * all content as added (an overwrite's removed lines are unknown). Null for other tools/malformed input.
+ */
+export function estimateEditLines(toolName: string, input: unknown): { added: number; removed: number } | null {
+  if (typeof input !== 'object' || input === null) return null
+  const i = input as { edits?: unknown; content?: unknown }
+  if (toolName === 'Edit') return stringEdit(i)
+  if (toolName === 'Write') return typeof i.content === 'string' ? { added: lineCount(i.content), removed: 0 } : null
+  if (toolName !== 'MultiEdit' || !Array.isArray(i.edits)) return null
+  let added = 0
+  let removed = 0
+  for (const e of i.edits as unknown[]) {
+    const r = stringEdit(e)
+    if (!r) return null
+    added += r.added
+    removed += r.removed
   }
   return { added, removed }
 }
