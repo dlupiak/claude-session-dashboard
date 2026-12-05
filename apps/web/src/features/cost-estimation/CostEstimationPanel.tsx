@@ -138,7 +138,7 @@ export function CostEstimationPanel({
             <span className="font-mono text-gray-300">{formatDuration(activeMs)}</span> active
           </span>
         )}
-        {apiCalls !== undefined && (
+        {apiCalls !== undefined && apiCalls > 0 && (
           <span>
             <span className="font-mono text-gray-300">{apiCalls}</span> req
           </span>
