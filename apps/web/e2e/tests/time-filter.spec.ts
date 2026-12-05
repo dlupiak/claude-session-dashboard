@@ -63,7 +63,8 @@ test.describe('Global Time Filter', () => {
     page,
   }) => {
     await gotoStats(page, '?from=2025-06-15&to=2025-06-15')
-    await expect(totalSessions(page)).toContainText('1')
+    // Two fixture transcripts (session-001, session-003) start on 2025-06-15
+    await expect(totalSessions(page)).toContainText('2')
     await expect(bar(page).getByLabel('From date')).toHaveValue('2025-06-15')
   })
 
