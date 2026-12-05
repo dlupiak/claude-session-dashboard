@@ -742,11 +742,6 @@ function tallyLines(tally: LineTally, toolUseId: string, toolUseResult: unknown,
 }
 
 /**
- * Output text of a `/context` command record: a system local_command record, or a legacy user
- * record whose string content holds <local-command-stdout>. Null for anything else
- * (api-request-blob echoes, assistant text quoting the heading).
- */
-/**
  * Later snapshot wins, except a markdown-derived one never replaces a structured one
  * unless its timestamp is strictly newer (same /context echoed as a markdown record).
  */
@@ -756,6 +751,11 @@ function keepSnapshot(held: ParsedSnapshot | null, next: ParsedSnapshot | null):
   return Date.parse(next.report.timestamp) > Date.parse(held.report.timestamp) ? next : held
 }
 
+/**
+ * Output text of a `/context` command record: a system local_command record, or a legacy user
+ * record whose string content holds <local-command-stdout>. Null for anything else
+ * (api-request-blob echoes, assistant text quoting the heading).
+ */
 function contextCommandText(msg: RawJsonlMessage): string | null {
   let text: unknown
   if (msg.type === 'system' && msg.subtype === 'local_command') text = msg.content
