@@ -154,6 +154,11 @@ export interface RequestRecord {
   /** Subagent id (agent-<id>.jsonl, or progress data.agentId) when source is 'subagent'. */
   agentId?: string
   usage: RequestUsage
+  /** What Claude Code attributes the request to (top-level JSONL fields, non-empty only). */
+  attributionSkill?: string
+  attributionPlugin?: string
+  attributionMcpServer?: string
+  attributionMcpTool?: string
 }
 
 export interface SessionDetail {
@@ -343,6 +348,11 @@ export interface RawJsonlMessage {
     }
   }
   requestId?: string
+  /** Optional request attribution written by recent Claude Code versions */
+  attributionSkill?: string
+  attributionPlugin?: string
+  attributionMcpServer?: string
+  attributionMcpTool?: string
   parentToolUseID?: string
   toolUseResult?: {
     totalTokens?: number

@@ -11,6 +11,8 @@ import { TokenTrendChart } from '@/features/stats/TokenTrendChart'
 import { ModelUsageChart } from '@/features/stats/ModelUsageChart'
 import { HourlyDistribution } from '@/features/stats/HourlyDistribution'
 import { ModelDetailTable } from '@/features/stats/ModelDetailTable'
+import { AttributionCostSection } from '@/features/stats/AttributionCostSection'
+import { SubscriptionValueSection } from '@/features/stats/SubscriptionValueSection'
 import { buildModelBreakdown, computeCacheEfficiency } from '@/features/stats/model-breakdown'
 import { ProjectAnalytics } from '@/features/project-analytics/ProjectAnalytics'
 import { formatDuration, formatTokenCount, formatUSD } from '@/lib/utils/format'
@@ -296,6 +298,8 @@ function StatsOverview({
       <div className="mt-4">
         <ModelDetailTable rows={buildModelBreakdown(stats)} note={coverageNote} />
       </div>
+      <div className="mt-4"><AttributionCostSection timeRange={timeRange} /></div>
+      <div className="mt-4"><SubscriptionValueSection /></div>
     </>
   )
 }

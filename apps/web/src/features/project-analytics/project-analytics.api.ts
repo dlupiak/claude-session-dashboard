@@ -1,10 +1,13 @@
 import { createServerFn } from '@tanstack/react-start'
-import { scanAllSessions } from '@/lib/scanner/session-scanner'
-import type { SessionSummary } from '@/lib/parsers/types'
+import { loadLedger } from '@/lib/parsers/request-ledger'
+import type { Ledger, LedgerRequest, LedgerSession } from '@/lib/parsers/request-ledger'
+import { sumRequestTokensByModel } from '@/lib/parsers/session-parser'
+import type { TokenUsage } from '@/lib/parsers/types'
 import {
   timeRangeSchema,
   resolveTimeRange,
   isSessionInRange,
+  clipDurationMs,
 } from '@/lib/filters/time-range'
 import type { ResolvedTimeRange } from '@/lib/filters/time-range'
 
@@ -18,54 +21,61 @@ export interface ProjectAnalytics {
   totalDurationMs: number
   firstSessionAt: string
   lastSessionAt: string
+  /** Per-model usage of the project's ledger requests in range (for cost estimates) */
+  tokensByModel: Record<string, TokenUsage>
 }
 
 export interface ProjectAnalyticsResult {
   projects: ProjectAnalytics[]
 }
 
+interface ProjectBucket {
+  sessions: LedgerSession[]
+  messages: number
+  requests: LedgerRequest[]
+}
+
 /**
- * Pure business logic for aggregating project analytics from sessions.
- * Exported for testing purposes.
+ * Pure business logic for aggregating project analytics from the request ledger.
+ * A project appears if it has a session in range; messages and requests are counted
+ * once (owned by the earliest-started session) and only when their timestamp is in range.
  */
 export function aggregateProjectAnalytics(
-  allSessions: SessionSummary[],
+  ledger: Ledger,
   range: ResolvedTimeRange | null = null,
 ): ProjectAnalyticsResult {
-  const sessionsInRange = range
-    ? allSessions.filter((s) => isSessionInRange(s, range))
-    : allSessions
+  const inRange = (ts: number) => !range || (range.startMs <= ts && ts <= range.endMs)
+  const buckets = new Map<string, ProjectBucket>()
 
-  // Group sessions by projectPath
-  const projectMap = new Map<string, SessionSummary[]>()
-  for (const session of sessionsInRange) {
-    const existing = projectMap.get(session.projectPath) ?? []
-    existing.push(session)
-    projectMap.set(session.projectPath, existing)
+  for (const s of ledger.sessions) {
+    if (range && !isSessionInRange(s, range)) continue
+    const b = buckets.get(s.projectPath) ?? { sessions: [], messages: 0, requests: [] }
+    b.sessions.push(s)
+    buckets.set(s.projectPath, b)
+  }
+  for (const m of ledger.messages) {
+    const b = buckets.get(m.projectPath)
+    if (b && inRange(m.ts)) b.messages += 1
+  }
+  for (const r of ledger.requests) {
+    const b = buckets.get(r.projectPath)
+    if (b && inRange(Date.parse(r.timestamp))) b.requests.push(r)
   }
 
-  // Aggregate per project
   const projects: ProjectAnalytics[] = []
-  for (const [projectPath, sessions] of projectMap) {
-    if (sessions.length === 0) continue
-
-    const firstSession = sessions[0]
+  for (const [projectPath, { sessions, messages, requests }] of buckets) {
+    const first = sessions[0]
     projects.push({
       projectPath,
-      projectName: firstSession.projectName ?? projectPath.split('/').pop() ?? 'Unknown',
+      projectName: first.projectName ?? projectPath.split('/').pop() ?? 'Unknown',
       totalSessions: sessions.length,
       activeSessions: sessions.filter((s) => s.isActive).length,
-      totalMessages: sessions.reduce((sum, s) => sum + s.messageCount, 0),
-      outputTokens: sessions.reduce((sum, s) => sum + (s.outputTokens ?? 0), 0),
-      totalDurationMs: sessions.reduce((sum, s) => sum + s.durationMs, 0),
-      firstSessionAt: sessions.reduce(
-        (min, s) => (s.startedAt < min ? s.startedAt : min),
-        firstSession.startedAt,
-      ),
-      lastSessionAt: sessions.reduce(
-        (max, s) => (s.lastActiveAt > max ? s.lastActiveAt : max),
-        firstSession.lastActiveAt,
-      ),
+      totalMessages: messages,
+      outputTokens: requests.reduce((sum, r) => sum + r.usage.outputTokens, 0),
+      totalDurationMs: sessions.reduce((sum, s) => sum + clipDurationMs(s, range), 0),
+      firstSessionAt: sessions.reduce((min, s) => (s.startedAt < min ? s.startedAt : min), first.startedAt),
+      lastSessionAt: sessions.reduce((max, s) => (s.lastActiveAt > max ? s.lastActiveAt : max), first.lastActiveAt),
+      tokensByModel: sumRequestTokensByModel(requests),
     })
   }
 
@@ -78,6 +88,5 @@ export function aggregateProjectAnalytics(
 export const getProjectAnalytics = createServerFn({ method: 'GET' })
   .validator((input: unknown) => timeRangeSchema.parse(input ?? {}))
   .handler(async ({ data }): Promise<ProjectAnalyticsResult> => {
-    const allSessions = await scanAllSessions()
-    return aggregateProjectAnalytics(allSessions, resolveTimeRange(data))
+    return aggregateProjectAnalytics(await loadLedger(), resolveTimeRange(data))
   })
