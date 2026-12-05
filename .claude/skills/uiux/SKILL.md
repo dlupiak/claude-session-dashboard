@@ -26,8 +26,8 @@ Custom `@theme` block overrides default cool grays with warm grays and adds a `b
 | `gray-900` | `#1c1c1a` | Card/panel background (with `/50` opacity) |
 | `gray-800` | `#2a2926` | Borders, dividers |
 | `gray-700` | `#3d3b36` | Subtle fills, inactive bars |
-| `gray-600` | `#565349` | Disabled states |
-| `gray-500` | `#7a7668` | Muted text, timestamps, labels |
+| `gray-600` | `#8a8678` | Disabled states |
+| `gray-500` | `#969284` | Muted text, timestamps, labels |
 | `gray-400` | `#a39e90` | Secondary text, descriptions |
 | `gray-300` | `#cdc8b8` | Headings, panel titles |
 | `gray-100` | `#eae6dc` | Primary text |
