@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SubscriptionValueSection } from './SubscriptionValueSection'
 import { DEFAULT_SETTINGS } from '@/features/settings/settings.types'
-import type { Settings } from '@/features/settings/settings.types'
+import type { Settings, SubscriptionTierId } from '@/features/settings/settings.types'
 import type { TokenUsage } from '@/lib/parsers/types'
 
 vi.mock('./stats.api', () => ({
@@ -14,10 +14,11 @@ vi.mock('./stats.api', () => ({
 vi.mock('@/features/settings/settings.api', () => ({
   getSettings: vi.fn(),
   saveSettings: vi.fn(),
+  getDetectedTier: vi.fn(),
 }))
 
 import { getMonthlyUsage } from './stats.api'
-import { getSettings } from '@/features/settings/settings.api'
+import { getDetectedTier, getSettings } from '@/features/settings/settings.api'
 
 const MODEL = 'claude-opus-5-5' // $20 / MTok output
 
@@ -29,7 +30,12 @@ function month(m: string, outputTokens: number) {
   return { month: m, requests: 1, tokens: usage(outputTokens), tokensByModel: { [MODEL]: usage(outputTokens) } }
 }
 
-function setup(tier: Settings['subscriptionTier'], months = [month('2026-12', 2_500_000), month('2026-10', 1_000_000)]) {
+function setup(
+  tier: Settings['subscriptionTier'],
+  months = [month('2026-12', 2_500_000), month('2026-10', 1_000_000)],
+  detected: SubscriptionTierId | null = 'pro',
+) {
+  vi.mocked(getDetectedTier).mockResolvedValue({ tier: detected })
   vi.mocked(getMonthlyUsage).mockResolvedValue({ currentMonth: '2026-12', months } as never)
   vi.mocked(getSettings).mockResolvedValue({ ...DEFAULT_SETTINGS, subscriptionTier: tier })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -96,5 +102,16 @@ describe('SubscriptionValueSection', () => {
     setup('pro', [])
     await vi.waitFor(() => expect(bodyRows()).toHaveLength(12))
     expect(bodyRows().every((r) => r[1] === '$0.00' && r[3] === '0.0×')).toBe(true)
+  })
+
+  it('auto: uses the detected plan and labels it', async () => {
+    setup('auto', undefined, 'max-20x')
+    await screen.findByText('Plan: Max 20x (detected)')
+    await vi.waitFor(() => expect(bodyRows()[0]?.[2]).toBe('$200'))
+  })
+
+  it('auto: falls back to Pro when detection fails', async () => {
+    setup('auto', undefined, null)
+    await screen.findByText('Plan: Pro (default)')
   })
 })

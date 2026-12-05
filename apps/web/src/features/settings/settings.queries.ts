@@ -1,11 +1,18 @@
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
-import { getSettings, saveSettings } from './settings.api'
+import { getDetectedTier, getSettings, saveSettings } from './settings.api'
 import type { Settings } from './settings.types'
 
 export const settingsQuery = queryOptions({
   queryKey: ['settings'],
   queryFn: () => getSettings(),
   staleTime: 300_000, // 5 minutes -- settings rarely change
+  refetchOnWindowFocus: false,
+})
+
+export const detectedTierQuery = queryOptions({
+  queryKey: ['settings', 'detected-tier'],
+  queryFn: () => getDetectedTier(),
+  staleTime: 300_000,
   refetchOnWindowFocus: false,
 })
 

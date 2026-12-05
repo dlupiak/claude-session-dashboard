@@ -16,8 +16,8 @@ export const ModelPricingOverrideSchema = z.object({
 export const SettingsSchema = z.object({
   version: z.literal(1),
   subscriptionTier: z
-    .enum(['free', 'pro', 'max-5x', 'max-20x', 'teams', 'enterprise', 'api'])
-    .default('pro'),
+    .enum(['auto', 'free', 'pro', 'max-5x', 'max-20x', 'teams', 'enterprise', 'api'])
+    .default('auto'),
   pricingOverrides: z
     .record(z.string(), ModelPricingOverrideSchema)
     .default({}),
@@ -38,7 +38,8 @@ export const SettingsSchema = z.object({
 
 export type ModelPricingOverride = z.infer<typeof ModelPricingOverrideSchema>
 export type Settings = z.infer<typeof SettingsSchema>
-export type SubscriptionTierId = Settings['subscriptionTier']
+/** A concrete plan; the 'auto' setting resolves to one of these. */
+export type SubscriptionTierId = Exclude<Settings['subscriptionTier'], 'auto'>
 
 export interface ModelPricing {
   modelId: string
@@ -270,7 +271,7 @@ export const SUBSCRIPTION_TIERS: SubscriptionTier[] = [
 
 export const DEFAULT_SETTINGS: Settings = {
   version: 1,
-  subscriptionTier: 'pro',
+  subscriptionTier: 'auto',
   pricingOverrides: {},
   dataSources: [],
 }

@@ -9,7 +9,7 @@ import { settingsQuery } from './settings.queries'
 import { DEFAULT_PRICING, DEFAULT_SETTINGS, SUBSCRIPTION_TIERS } from './settings.types'
 import { TierSelector } from './TierSelector'
 
-vi.mock('./settings.api', () => ({ getSettings: vi.fn(), saveSettings: vi.fn() }))
+vi.mock('./settings.api', () => ({ getSettings: vi.fn(), saveSettings: vi.fn(), getDetectedTier: vi.fn() }))
 
 function renderSettingsPage(theme: 'dark' | 'light') {
   localStorage.setItem('csd-theme', theme)
@@ -74,9 +74,9 @@ describe('settings accessibility', () => {
     render(<TierSelector value="pro" onChange={vi.fn()} />)
 
     const buttons = screen.getAllByRole('button')
-    expect(buttons).toHaveLength(SUBSCRIPTION_TIERS.length)
+    expect(buttons).toHaveLength(SUBSCRIPTION_TIERS.length + 1) // + Auto-detect
     expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(
-      SUBSCRIPTION_TIERS.map((t) => String(t.id === 'pro')),
+      ['false', ...SUBSCRIPTION_TIERS.map((t) => String(t.id === 'pro'))],
     )
   })
 })

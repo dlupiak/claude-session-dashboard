@@ -1,14 +1,31 @@
-import { SUBSCRIPTION_TIERS, type SubscriptionTierId } from './settings.types'
+import { SUBSCRIPTION_TIERS, type Settings, type SubscriptionTierId } from './settings.types'
+
+type TierSetting = Settings['subscriptionTier']
 
 interface TierSelectorProps {
-  value: SubscriptionTierId
-  onChange: (tier: SubscriptionTierId) => void
+  value: TierSetting
+  onChange: (tier: TierSetting) => void
+  detectedTier?: SubscriptionTierId | null
 }
 
-export function TierSelector({ value, onChange }: TierSelectorProps) {
+export function TierSelector({ value, onChange, detectedTier }: TierSelectorProps) {
+  const detectedName = SUBSCRIPTION_TIERS.find((t) => t.id === detectedTier)?.displayName
+  const options = [
+    {
+      id: 'auto' as const,
+      displayName: detectedName ? `Auto-detect (${detectedName})` : 'Auto-detect',
+      subtitle: detectedName ? 'From Claude Code login' : 'Not detected, uses Pro',
+    },
+    ...SUBSCRIPTION_TIERS.map((t) => ({
+      id: t.id,
+      displayName: t.displayName,
+      subtitle: t.monthlyUSD !== null ? `$${t.monthlyUSD}/mo` : 'Custom',
+    })),
+  ]
+
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-      {SUBSCRIPTION_TIERS.map((tier) => {
+      {options.map((tier) => {
         const isSelected = value === tier.id
         return (
           <button
@@ -23,9 +40,7 @@ export function TierSelector({ value, onChange }: TierSelectorProps) {
             }`}
           >
             <div className="text-sm font-medium">{tier.displayName}</div>
-            <div className="mt-0.5 font-mono text-[10px] text-gray-500">
-              {tier.monthlyUSD !== null ? `$${tier.monthlyUSD}/mo` : 'Custom'}
-            </div>
+            <div className="mt-0.5 font-mono text-[10px] text-gray-500">{tier.subtitle}</div>
           </button>
         )
       })}

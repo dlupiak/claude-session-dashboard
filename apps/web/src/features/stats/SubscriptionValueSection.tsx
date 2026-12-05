@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { formatUSD } from '@/lib/utils/format'
 import { lastMonths } from '@/lib/parsers/monthly-usage'
-import { settingsQuery } from '@/features/settings/settings.queries'
+import { detectedTierQuery, settingsQuery } from '@/features/settings/settings.queries'
 import { SUBSCRIPTION_TIERS } from '@/features/settings/settings.types'
+import { resolveTier } from '@/features/settings/plan-detection'
 import { calculateSessionCost, getMergedPricing } from '@/features/cost-estimation/cost-calculator'
 import { monthlyUsageQuery } from './stats.queries'
 
@@ -12,7 +13,13 @@ export function SubscriptionValueSection() {
   const { data } = useQuery(monthlyUsageQuery())
   const { data: settings } = useQuery(settingsQuery)
 
-  const tier = settings ? SUBSCRIPTION_TIERS.find((t) => t.id === settings.subscriptionTier) : undefined
+  const { data: detected, isPending: detecting } = useQuery(detectedTierQuery)
+
+  // Wait for detection in auto mode so the label doesn't flash "default"
+  const resolved = settings && !(settings.subscriptionTier === 'auto' && detecting)
+    ? resolveTier(settings.subscriptionTier, detected?.tier)
+    : undefined
+  const tier = resolved ? SUBSCRIPTION_TIERS.find((t) => t.id === resolved.tier) : undefined
   const price = tier?.monthlyUSD || null // null or 0 = no comparable price
   const table = settings ? getMergedPricing(settings) : null
   const byMonth = new Map(data?.months.map((m) => [m.month, m]))
@@ -30,7 +37,12 @@ export function SubscriptionValueSection() {
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-sm font-semibold text-gray-300">Subscription Value</h3>
         <span className="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] font-mono text-gray-400">Estimate</span>
-        {tier && <span className="text-xs text-gray-400">Plan: {tier.displayName}</span>}
+        {tier && resolved && (
+          <span className="text-xs text-gray-400">
+            Plan: {tier.displayName}
+            {resolved.source !== 'manual' && ` (${resolved.source})`}
+          </span>
+        )}
       </div>
       <p className="mt-1 text-xs text-gray-500">
         API list prices applied to recorded tokens, compared with your plan&apos;s monthly price. Your actual bill is the

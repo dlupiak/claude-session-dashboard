@@ -66,7 +66,7 @@ describe('SettingsSchema', () => {
     const result = SettingsSchema.safeParse(input)
     expect(result.success).toBe(true)
     if (result.success) {
-      expect(result.data.subscriptionTier).toBe('pro')
+      expect(result.data.subscriptionTier).toBe('auto')
       expect(result.data.pricingOverrides).toEqual({})
     }
   })
@@ -83,7 +83,7 @@ describe('SettingsSchema', () => {
   })
 
   it('accepts all valid tiers', () => {
-    const validTiers = ['free', 'pro', 'max-5x', 'max-20x', 'teams', 'enterprise', 'api']
+    const validTiers = ['auto', 'free', 'pro', 'max-5x', 'max-20x', 'teams', 'enterprise', 'api']
 
     for (const tier of validTiers) {
       const input = {
