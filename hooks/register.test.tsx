@@ -156,6 +156,19 @@ test('desktop and vscode draw one escaped Svg bar per agent and no Raster', asyn
   }
 })
 
+test('an agent whose tool_result is an error draws red, not running', async ($, on) => {
+  const failed: Line = {
+    type: 'user', uuid: 'u3', timestamp: '2026-01-01T10:01:10.000Z', sessionId: 's',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu2', is_error: true, content: 'boom' }] },
+  }
+  world(on, 'svg-err', Date.parse('2026-01-01T10:30:00.000Z'), [...session(), failed])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', requestId: TIMELINE })
+  const source = await svgOf(ui)
+  expect(count(source, 'fill="#ef4444" opacity')).toBe(1)
+  expect(count(source, 'fill="#f59e0b" opacity')).toBe(0)
+  await ui.unmount()
+})
+
 // --- 2. Raster path ---
 
 test('terminal draws a Raster of block cells and a text table, no Svg', async ($, on) => {

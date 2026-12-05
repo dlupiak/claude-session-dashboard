@@ -16,39 +16,51 @@ import { pricingSettingsFrom } from '../packages/core/src/pricing'
 import type { PricingSettings } from '../packages/core/src/pricing'
 import type { SessionDetail } from '../packages/core/src/types'
 
-export type Io = Pick<EngineInterface, 'fs' | 'env' | 'session'>
+export type Io = Pick<EngineInterface, 'fs' | 'env' | 'session' | 'clock'>
 
 /** $.fs.read answers at most 4 MiB per call. */
-const CHUNK_BYTES = 4 * 1024 * 1024
+export const CHUNK_BYTES = 4 * 1024 * 1024
 const SESSION_ID = /^[A-Za-z0-9-]+$/
 const AGENT_FILE = /^agent-(.+)\.jsonl$/
 const NEWLINE = 10
+const PRICING_TTL_MS = 5000
+/** Missing subagent meta is retried every this many refreshes. */
+const META_RETRY_TICKS = 5
+
+/** Index of the last `/` or `\\`, -1 when none. */
+function lastSeparator(path: string): number {
+  return path.search(/[\\/][^\\/]*$/)
+}
 
 export function basename(path: string): string {
-  return path.slice(path.lastIndexOf('/') + 1)
+  return path.slice(lastSeparator(path) + 1)
 }
 
 export function dirname(path: string): string {
-  return path.slice(0, path.lastIndexOf('/'))
+  const i = lastSeparator(path)
+  return i < 0 ? '' : path.slice(0, i)
 }
 
 export function sessionIdOf(path: string): string {
   return basename(path).replace(/\.jsonl$/, '')
 }
 
-// --- base64 (the module has no Buffer, and Uint8Array.fromBase64 is untyped here) ---
+// --- base64 (the module has no Buffer; Uint8Array.fromBase64 is used where the runtime has it) ---
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-const B64_INDEX = new Map([...B64].map((c, i) => [c, i]))
+const B64_INDEX = new Uint8Array(128)
+for (let i = 0; i < B64.length; i++) B64_INDEX[B64.charCodeAt(i)] = i
+const fromBase64 = (Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array }).fromBase64
 
 export function decodeBase64(text: string): Uint8Array {
+  if (fromBase64) return fromBase64(text)
   const clean = text.replace(/[^A-Za-z0-9+/]/g, '')
   const out = new Uint8Array(Math.floor((clean.length * 3) / 4))
   let bits = 0
   let acc = 0
   let o = 0
-  for (const c of clean) {
-    acc = (acc << 6) | (B64_INDEX.get(c) ?? 0)
+  for (let i = 0; i < clean.length; i++) {
+    acc = ((acc << 6) | (B64_INDEX[clean.charCodeAt(i)] ?? 0)) & 0xffffff
     bits += 6
     if (bits >= 8) {
       bits -= 8
@@ -89,31 +101,34 @@ export function newTail(path: string): Tail {
 const decoder = new TextDecoder()
 
 /**
- * Complete lines appended since `tail.offset`, read in chunks of at most 4 MiB as bytes and
- * cut on newline bytes (so no multi-byte character is split). null when the file shrank.
+ * Hands `onLines` the complete lines appended since `tail.offset`, one chunk (at most 4 MiB, cut on
+ * newline bytes so no multi-byte character is split) at a time, yielding to the host between chunks.
+ * `tail` advances only past chunks whose lines were handed over, so a failed read resumes there.
+ * false when the file shrank.
  */
-export async function readNewLines(io: Pick<Io, 'fs'>, tail: Tail): Promise<string[] | null> {
+export async function readNewLines(
+  io: Pick<Io, 'fs' | 'clock'>,
+  tail: Tail,
+  onLines: (lines: string[]) => void,
+  chunkBytes = CHUNK_BYTES,
+): Promise<boolean> {
   const { size } = await io.fs.stat(tail.path)
-  if (size < tail.offset) return null
-  const lines: string[] = []
+  if (size < tail.offset) return false
   while (tail.offset < size) {
-    const length = Math.min(CHUNK_BYTES, size - tail.offset)
+    const length = Math.min(chunkBytes, size - tail.offset)
     const { base64 } = await io.fs.read(tail.path, { as: 'bytes', offset: tail.offset, length })
     const bytes = decodeBase64(base64)
     if (bytes.length === 0) break
-    tail.offset += bytes.length
     const buf = new Uint8Array(tail.rest.length + bytes.length)
     buf.set(tail.rest)
     buf.set(bytes, tail.rest.length)
     const cut = buf.lastIndexOf(NEWLINE)
-    if (cut < 0) {
-      tail.rest = buf
-      continue
-    }
-    for (const line of decoder.decode(buf.subarray(0, cut)).split('\n')) if (line) lines.push(line)
-    tail.rest = buf.slice(cut + 1)
+    if (cut >= 0) onLines(decoder.decode(buf.subarray(0, cut)).split('\n').filter(Boolean))
+    tail.rest = cut >= 0 ? buf.slice(cut + 1) : buf
+    tail.offset += bytes.length
+    if (tail.offset < size) await io.clock.sleep(0)
   }
-  return lines
+  return true
 }
 
 // --- per-transcript state (module variables: a reload re-reads from 0) ---
@@ -123,8 +138,10 @@ interface SubSource extends Tail {
   acc: SubagentAccumulator
   meta: SubagentMeta | null
   detail: SubagentDetail
-  /** False until the file was read once. */
-  isRead: boolean
+  /** `size:mtimeMs` of the list entry when last read; '' until read once. */
+  seen: string
+  /** Lines pushed since `detail` was taken. */
+  dirty: boolean
 }
 
 export interface Source {
@@ -133,9 +150,15 @@ export interface Source {
   main: Tail & { acc: SessionAccumulator }
   subs: Map<string, SubSource>
   pricing: PricingSettings
+  /** Clock time pricing was last read; -Infinity until then. */
+  pricingAt: number
   /** null until the first load finished. */
   detail: SessionDetail | null
   error: string | null
+  /** Something changed since `detail` was taken; cleared only after a snapshot succeeded. */
+  dirty: boolean
+  /** Refreshes so far (paces meta retries). */
+  ticks: number
 }
 
 const sources = new Map<string, Source>()
@@ -145,7 +168,12 @@ export function getSource(path: string): Source | undefined {
   return sources.get(path)
 }
 
-function newSource(path: string, pricing: PricingSettings): Source {
+/** Drops every loaded source but those in `keep`. */
+export function retainSources(keep: string[]): void {
+  for (const path of sources.keys()) if (!keep.includes(path)) sources.delete(path)
+}
+
+function newSource(path: string, pricing: PricingSettings, pricingAt: number): Source {
   const sessionId = sessionIdOf(path)
   const project = basename(dirname(path))
   return {
@@ -157,8 +185,11 @@ function newSource(path: string, pricing: PricingSettings): Source {
     },
     subs: new Map(),
     pricing,
+    pricingAt,
     detail: null,
     error: null,
+    dirty: true,
+    ticks: 0,
   }
 }
 
@@ -166,10 +197,19 @@ function newSource(path: string, pricing: PricingSettings): Source {
 async function readPricing(io: Pick<Io, 'fs' | 'env'>): Promise<PricingSettings> {
   try {
     const home = await io.env.get('HOME')
+    if (!home) return pricingSettingsFrom(null)
     return pricingSettingsFrom(JSON.parse(await io.fs.read(`${home}/.claude-dashboard/settings.json`)))
   } catch {
     return pricingSettingsFrom(null)
   }
+}
+
+/** Re-reads the pricing overrides when the last read is more than 5 s old. */
+export async function refreshPricing(io: Pick<Io, 'fs' | 'env' | 'clock'>, src: Source): Promise<void> {
+  const now = await io.clock.now()
+  if (now - src.pricingAt < PRICING_TTL_MS) return
+  src.pricingAt = now
+  src.pricing = await readPricing(io)
 }
 
 async function readMeta(io: Pick<Io, 'fs'>, path: string): Promise<SubagentMeta | null> {
@@ -180,60 +220,73 @@ async function readMeta(io: Pick<Io, 'fs'>, path: string): Promise<SubagentMeta 
   }
 }
 
-/** Picks up new subagent files and reads what each appended; true when anything changed. */
-async function refreshSubagents(io: Pick<Io, 'fs'>, src: Source): Promise<boolean> {
+/** Picks up new subagent files and reads what each appended; marks `src.dirty` when anything changed. */
+async function refreshSubagents(io: Pick<Io, 'fs' | 'clock'>, src: Source): Promise<void> {
   const sessionDir = src.path.replace(/\.jsonl$/, '')
-  let changed = false
+  const stamps = new Map<string, string>()
   for (const dir of [`${sessionDir}/subagents`, `${sessionDir}/agents`]) {
-    const entries = await io.fs.list(dir).catch(() => [])
+    const entries = await io.fs.list(dir).catch(() => []) // a missing dir is the common case
     for (const entry of entries) {
       const agentId = AGENT_FILE.exec(entry.name)?.[1]
-      if (agentId === undefined || src.subs.has(agentId)) continue
+      if (entry.kind !== 'file' || agentId === undefined) continue
+      stamps.set(agentId, `${entry.size}:${entry.mtimeMs}`)
+      if (src.subs.has(agentId)) continue
       const acc = createSubagentAccumulator(agentId, src.sessionId, `${dir}/${entry.name}`)
-      src.subs.set(agentId, { ...newTail(`${dir}/${entry.name}`), agentId, acc, meta: null, detail: acc.snapshot(), isRead: false })
+      src.subs.set(agentId, { ...newTail(`${dir}/${entry.name}`), agentId, acc, meta: null, detail: acc.snapshot(), seen: '', dirty: true })
+      src.dirty = true
     }
   }
+  const isMetaTick = src.ticks % META_RETRY_TICKS === 0
   for (const [agentId, sub] of src.subs) {
-    let lines = await readNewLines(io, sub).catch(() => [] as string[])
-    if (lines === null) {
-      const acc = createSubagentAccumulator(agentId, src.sessionId, sub.path)
-      Object.assign(sub, newTail(sub.path), { acc, isRead: false })
-      lines = (await readNewLines(io, sub).catch(() => [])) ?? []
+    const stamp = stamps.get(agentId)
+    if (sub.meta === null && (isMetaTick || sub.seen === '')) {
+      sub.meta = await readMeta(io, sub.path)
+      if (sub.meta !== null) src.dirty = true
     }
-    if (lines.length === 0 && sub.isRead) continue
-    sub.isRead = true
-    for (const line of lines) sub.acc.push(line)
-    if (sub.meta === null) sub.meta = await readMeta(io, sub.path)
-    sub.detail = sub.acc.snapshot()
-    changed = true
+    if (stamp === undefined || stamp === sub.seen) continue
+    const push = (lines: string[]) => {
+      for (const line of lines) sub.acc.push(line)
+      if (lines.length > 0) sub.dirty = true
+    }
+    try {
+      if (!(await readNewLines(io, sub, push))) {
+        Object.assign(sub, newTail(sub.path), { acc: createSubagentAccumulator(agentId, src.sessionId, sub.path), dirty: true })
+        await readNewLines(io, sub, push)
+      }
+      sub.seen = stamp
+    } catch {
+      // Unread bytes stay unread (the tail only advances past consumed chunks): retried next refresh.
+    }
+    if (sub.dirty) {
+      sub.detail = sub.acc.snapshot()
+      sub.dirty = false
+      src.dirty = true
+    }
   }
-  return changed
 }
 
-async function load(io: Pick<Io, 'fs' | 'env'>, path: string): Promise<boolean> {
-  let src = sources.get(path)
-  if (!src) {
-    src = newSource(path, await readPricing(io))
-    sources.set(path, src)
-  }
+async function load(io: Pick<Io, 'fs' | 'clock'>, path: string): Promise<boolean> {
+  let src: Source = sources.get(path) ?? newSource(path, pricingSettingsFrom(null), -Infinity)
+  sources.set(path, src)
   try {
-    let changed = src.detail === null
-    let lines = await readNewLines(io, src.main)
-    if (lines === null) {
-      // Truncated or replaced: start over from byte 0.
-      src = newSource(path, src.pricing)
-      sources.set(path, src)
-      lines = (await readNewLines(io, src.main)) ?? []
-      changed = true
+    const push = (lines: string[]) => {
+      for (const line of lines) src.main.acc.push(line)
+      if (lines.length > 0) src.dirty = true
     }
-    for (const line of lines) src.main.acc.push(line)
-    if (lines.length > 0) changed = true
-    if (await refreshSubagents(io, src)) changed = true
-    if (changed) {
+    if (!(await readNewLines(io, src.main, push))) {
+      // Truncated or replaced: start over from byte 0.
+      src = newSource(path, src.pricing, src.pricingAt)
+      sources.set(path, src)
+      await readNewLines(io, src.main, push)
+    }
+    await refreshSubagents(io, src)
+    src.ticks++
+    const changed = src.dirty || src.error !== null
+    if (src.dirty) {
       const subagents = [...src.subs.values()].map((s) => ({ agentId: s.agentId, meta: s.meta, detail: s.detail }))
       src.detail = src.main.acc.snapshot(subagents)
+      src.dirty = false
     }
-    if (src.error !== null) changed = true
     src.error = null
     return changed
   } catch (err) {
@@ -245,7 +298,7 @@ async function load(io: Pick<Io, 'fs' | 'env'>, path: string): Promise<boolean> 
 }
 
 /** Loads the transcript, or reads only what was appended since the last call; true when it changed. */
-export function refreshSource(io: Pick<Io, 'fs' | 'env'>, path: string): Promise<boolean> {
+export function refreshSource(io: Pick<Io, 'fs' | 'clock'>, path: string): Promise<boolean> {
   const running = inFlight.get(path)
   if (running) return running
   const run = load(io, path).finally(() => inFlight.delete(path))
@@ -295,8 +348,13 @@ export async function resolveSession(io: Io, arg: string): Promise<Resolved> {
     const sibling = `${dirname(current)}/${wanted}.jsonl`
     if (await io.fs.exists(sibling).catch(() => false)) return { path: sibling }
   }
-  const home = await io.env.get('HOME')
-  const root = `${home}/.claude/projects`
+  // The projects root: the current transcript's grandparent, else ~/.claude/projects.
+  let root = current ? dirname(dirname(current)) : ''
+  if (!root) {
+    const home = await io.env.get('HOME')
+    if (!home) return { error: 'HOME is not set, so sessions cannot be looked up' }
+    root = `${home}/.claude/projects`
+  }
   for (const dir of await io.fs.list(root).catch(() => [])) {
     if (dir.kind === 'file') continue
     const candidate = `${root}/${dir.name}/${wanted}.jsonl`

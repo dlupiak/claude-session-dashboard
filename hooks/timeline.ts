@@ -59,7 +59,6 @@ export function buildTimelineRows(detail: SessionDetail, now?: number): Timeline
     if (t > end) end = t
   }
   if (!Number.isFinite(start)) return []
-  const errored = new Set(detail.errors.map((e) => e.toolUseId).filter(Boolean))
   const rows: TimelineRow[] = [
     {
       id: 'main',
@@ -71,16 +70,28 @@ export function buildTimelineRows(detail: SessionDetail, now?: number): Timeline
     },
   ]
   for (const agent of detail.agents) {
-    const agentStart = Date.parse(agent.timestamp)
+    let agentStart = Date.parse(agent.timestamp)
+    // Orphans (a subagent file with no dispatch) have no timestamp: span their own requests instead.
+    let orphanEnd: number | undefined
+    if (!Number.isFinite(agentStart) && agent.agentId) {
+      const times = detail.requests.filter((r) => r.agentId === agent.agentId).map((r) => Date.parse(r.timestamp))
+      agentStart = Math.min(...times)
+      orphanEnd = Math.max(...times)
+    }
     if (!Number.isFinite(agentStart)) continue
-    const isDone = agent.durationMs !== undefined
+    const isDone = agent.durationMs !== undefined || orphanEnd !== undefined
+    // An errored result without a duration ends by the session's last timestamp (its own isn't recorded).
+    const openEnd = agent.isError ? end : (now ?? end)
     rows.push({
       id: agent.toolUseId,
       label: agent.subagentType || 'agent',
       start: agentStart,
-      end: isDone ? agentStart + (agent.durationMs ?? 0) : Math.max(agentStart, now ?? end),
+      end:
+        agent.durationMs !== undefined
+          ? agentStart + agent.durationMs
+          : Math.max(agentStart, orphanEnd ?? openEnd),
       tokens: agent.tokens ? tokenTotal(agent.tokens) : (agent.totalTokens ?? 0),
-      status: errored.has(agent.toolUseId) ? 'error' : isDone ? 'done' : 'running',
+      status: agent.isError ? 'error' : isDone ? 'done' : 'running',
       agent,
     })
   }
@@ -112,12 +123,15 @@ export function formatClock(t: number): string {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
 }
 
+/** Cuts to `max` code points (never splitting a surrogate pair). */
 export function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`
+  const chars = [...text]
+  return chars.length <= max ? text : `${chars.slice(0, Math.max(0, max - 1)).join('')}…`
 }
 
 export function escapeXml(text: string): string {
   return text
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

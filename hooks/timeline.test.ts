@@ -8,6 +8,7 @@ import {
   formatDuration,
   rowsInWindow,
   timelineSvg,
+  truncate,
   zoomWindow,
 } from './timeline'
 import type { TimelineRow } from './timeline'
@@ -28,6 +29,15 @@ test('formatDuration reads seconds, minutes and hours', () => {
 
 test('escapeXml escapes every markup character', () => {
   expect(escapeXml(`<a href="x">&'</a>`)).toBe('&lt;a href=&quot;x&quot;&gt;&amp;&apos;&lt;/a&gt;')
+})
+
+test('escapeXml strips XML-illegal control characters, keeps tab and newlines', () => {
+  expect(escapeXml('a\u0000b\u0008c\u000Bd\u000Ce\u001Ff\uFFFEg\uFFFFh\t\n\r')).toBe('abcdefgh\t\n\r')
+})
+
+test('truncate counts code points, never splitting a surrogate pair', () => {
+  expect(truncate('😀😀😀', 3)).toBe('😀😀😀')
+  expect(truncate('😀😀😀😀', 3)).toBe('😀😀…')
 })
 
 test('timelineSvg truncates 1000 agents to a "+N more" row under the Svg limit', () => {
@@ -73,10 +83,10 @@ test('buildTimelineRows marks errored, finished and running dispatches', () => {
   const detail = {
     turns: [{ timestamp: '2026-01-01T10:00:00.000Z' }, { timestamp: '2026-01-01T10:01:00.000Z' }],
     requests: [],
-    errors: [{ toolUseId: 'bad' }],
+    errors: [],
     agents: [
       { subagentType: 'A', toolUseId: 'ok', timestamp: '2026-01-01T10:00:10.000Z', durationMs: 1000 },
-      { subagentType: 'B', toolUseId: 'bad', timestamp: '2026-01-01T10:00:20.000Z' },
+      { subagentType: 'B', toolUseId: 'bad', timestamp: '2026-01-01T10:00:20.000Z', isError: true },
       { subagentType: 'C', toolUseId: 'run', timestamp: '2026-01-01T10:00:30.000Z' },
     ],
   } as unknown as SessionDetail
@@ -84,7 +94,29 @@ test('buildTimelineRows marks errored, finished and running dispatches', () => {
   const byId = Object.fromEntries(buildTimelineRows(detail, now).map((r) => [r.id, r]))
   expect(byId.ok?.status).toBe('done')
   expect(byId.bad?.status).toBe('error')
+  expect(byId.bad?.end).toBe(Date.parse('2026-01-01T10:01:00.000Z')) // not running on to now
   expect(byId.run?.status).toBe('running')
   expect(byId.run?.end).toBe(now)
   expect(buildTimelineRows({ ...detail, turns: [] } as unknown as SessionDetail)).toEqual([])
+})
+
+test('an orphan agent (no dispatch timestamp) starts at its first request, ends at its last, else is skipped', () => {
+  const detail = {
+    turns: [{ timestamp: '2026-01-01T10:00:00.000Z' }, { timestamp: '2026-01-01T10:05:00.000Z' }],
+    requests: [
+      { source: 'subagent', agentId: 'o1', timestamp: '2026-01-01T10:02:00.000Z' },
+      { source: 'subagent', agentId: 'o1', timestamp: '2026-01-01T10:01:00.000Z' },
+      { source: 'subagent', agentId: 'o1', timestamp: '2026-01-01T10:03:00.000Z' },
+    ],
+    errors: [],
+    agents: [
+      { subagentType: 'O', toolUseId: 'orphan-o1', agentId: 'o1', timestamp: '' },
+      { subagentType: 'N', toolUseId: 'orphan-o2', agentId: 'o2', timestamp: '' },
+    ],
+  } as unknown as SessionDetail
+  const rows = buildTimelineRows(detail, Date.parse('2026-01-01T11:00:00.000Z'))
+  expect(rows.map((r) => r.id)).toEqual(['main', 'orphan-o1'])
+  expect(rows[1]?.start).toBe(Date.parse('2026-01-01T10:01:00.000Z'))
+  expect(rows[1]?.end).toBe(Date.parse('2026-01-01T10:03:00.000Z'))
+  expect(rows[1]?.status).toBe('done')
 })

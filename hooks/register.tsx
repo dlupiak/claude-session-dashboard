@@ -5,11 +5,13 @@ import {
   dirname,
   getSource,
   listProjectSessions,
+  refreshPricing,
   refreshSource,
   resolveSession,
+  retainSources,
   sessionIdOf,
 } from './session-source'
-import type { Source } from './session-source'
+import type { SessionChoice, Source } from './session-source'
 import type { SessionDetail } from '../packages/core/src/types'
 import { buildTimelineRows, zoomWindow } from './timeline'
 import type { Zoom } from './timeline'
@@ -34,6 +36,11 @@ type Dollar = EngineInterface
 let background: { kick: (path: string) => void; ensureLive: () => void } | undefined
 let liveTimer: Timer | undefined
 let isTicking = false
+/** listProjectSessions per project dir, reused for 5 s; cleared on open / session switch. */
+const sessionLists = new Map<string, { at: number; list: SessionChoice[] }>()
+const SESSION_LIST_TTL_MS = 5000
+/** The most recently shown session other than the current one (kept loaded alongside it). */
+let lastOther = ''
 
 function isZoom(v: unknown): v is Zoom {
   return v === 'all' || v === 'last10'
@@ -78,6 +85,7 @@ async function tick($: Dollar): Promise<void> {
 }
 
 async function selectSession($: Dollar, path: string): Promise<void> {
+  sessionLists.clear()
   const current = (await $.session.info()).transcriptPath
   await update($, sessionAtom, () => (path === current ? '' : path))
   await update($, agentAtom, () => '')
@@ -122,7 +130,14 @@ async function prepare($: Dollar, surface: RenderSurface): Promise<Prepared> {
   const path = selected || current
   if (!path) return { kind: 'message', text: 'This session keeps no transcript on this machine.', controls: null }
 
-  const recent = await listProjectSessions($, dirname(current || path), 10)
+  const projectDir = dirname(current || path)
+  const now = await $.clock.now()
+  let cached = sessionLists.get(projectDir)
+  if (!cached || now - cached.at >= SESSION_LIST_TTL_MS) {
+    cached = { at: now, list: await listProjectSessions($, projectDir, 10) }
+    sessionLists.set(projectDir, cached)
+  }
+  const recent = cached.list
   const choices: Choice[] = recent.map((s) => ({ value: s.path, label: sessionLabel(s, s.path === current) }))
   if (current && !recent.some((s) => s.path === current)) {
     choices.unshift({ value: current, label: sessionLabel({ id: sessionIdOf(current), mtimeMs: Date.now() }, true) })
@@ -135,6 +150,8 @@ async function prepare($: Dollar, surface: RenderSurface): Promise<Prepared> {
     onSession: (p) => void selectSession($, p).catch(() => undefined),
   }
 
+  if (path !== current) lastOther = path
+  retainSources([current, lastOther])
   let src = getSource(path)
   if (!src && !background) {
     // No session.start `$` (e.g. right after a hot reload): load within this draw.
@@ -207,6 +224,7 @@ export const register: Register = (on) => {
     try {
       const p = await prepare($, e.surface)
       if (p.kind === 'message') return MessageView(t, p.controls, p.text)
+      await refreshPricing($, p.src)
       return StatsView(t, p.controls, p.src.detail, p.src.pricing, e.props.bodyColumns)
     } catch (err) {
       return MessageView(t, null, `Stats unavailable: ${errorText(err)}`)
