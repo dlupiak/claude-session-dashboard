@@ -42,3 +42,24 @@ export async function discoverSubagentFiles(
 
   return result
 }
+
+export interface SubagentMeta {
+  agentType?: string
+  description?: string
+  toolUseId?: string
+}
+
+/** Read `agent-<id>.meta.json` beside a subagent transcript; null when missing or invalid. Only string fields are kept. */
+export async function readSubagentMeta(subagentFilePath: string): Promise<SubagentMeta | null> {
+  try {
+    const raw: unknown = JSON.parse(
+      await fs.promises.readFile(subagentFilePath.replace(/\.jsonl$/, '.meta.json'), 'utf-8'),
+    )
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const obj = raw as Record<string, unknown>
+    const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
+    return { agentType: str(obj.agentType), description: str(obj.description), toolUseId: str(obj.toolUseId) }
+  } catch {
+    return null
+  }
+}

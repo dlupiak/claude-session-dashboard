@@ -1,4 +1,5 @@
 import { queryOptions, keepPreviousData } from '@tanstack/react-query'
+import type { TimeRangePreset } from '@/lib/filters/time-range'
 import { getSessionList, getActiveSessionList, getPaginatedSessions } from './sessions.api'
 
 export const sessionListQuery = queryOptions({
@@ -21,6 +22,10 @@ interface PaginatedSessionParams {
   project: string
   sort: 'lastActive' | 'started' | 'duration' | 'messages'
   sortDir: 'asc' | 'desc'
+  range?: TimeRangePreset
+  from?: string
+  to?: string
+  hideEmpty: boolean
 }
 
 export function paginatedSessionListQuery(params: PaginatedSessionParams) {

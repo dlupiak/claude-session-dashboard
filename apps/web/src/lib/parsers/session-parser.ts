@@ -12,15 +12,40 @@ import type {
   TaskItem,
   RawJsonlMessage,
   ContextWindowSnapshot,
+  CompactionEvent,
   ContextWindowData,
+  RequestRecord,
+  RequestUsage,
+  ClaudeCodeCost,
+  SessionEvent,
 } from './types'
-import { discoverSubagentFiles } from './subagent-discovery'
+import { discoverSubagentFiles, readSubagentMeta } from './subagent-discovery'
+import type { SubagentMeta } from './subagent-discovery'
+import { formatTokenCount } from '@/lib/utils/format'
 
 /** Tool names that dispatch a subagent (Task = legacy, Agent = 2.1.68+) */
 const AGENT_DISPATCH_TOOL_NAMES = new Set(['Task', 'Agent'])
 
 const HEAD_LINES = 15
 const TAIL_LINES = 15
+
+/** Model id Claude Code writes for locally generated (non-API) assistant messages */
+const SYNTHETIC_MODEL = '<synthetic>'
+
+/**
+ * Interactive iff the `entrypoint` field (2.1.x+) is not an SDK one (`sdk-*`).
+ * Legacy files without `entrypoint`: non-interactive iff a queue-operation line exists.
+ */
+function detectInteractive(lines: string[]): boolean {
+  let hasQueueOperation = false
+  for (const line of lines) {
+    const raw = safeParse(line)
+    if (!raw) continue
+    if (typeof raw.entrypoint === 'string') return !raw.entrypoint.startsWith('sdk-')
+    if ((raw as { type: string }).type === 'queue-operation') hasQueueOperation = true
+  }
+  return !hasQueueOperation
+}
 
 /**
  * Parse a session summary by reading only the first and last N lines.
@@ -46,15 +71,7 @@ export async function parseSummary(
 
   if (allLines.length === 0) return null
 
-  // Detect non-interactive (task/subagent) sessions by checking for queue-operation type
-  let isInteractive = true
-  for (const line of allLines) {
-    const raw = safeParse(line)
-    if (raw && (raw as { type: string }).type === 'queue-operation') {
-      isInteractive = false
-      break
-    }
-  }
+  const isInteractive = detectInteractive(allLines)
 
   let startedAt: string | null = null
   let lastActiveAt: string | null = null
@@ -85,7 +102,8 @@ export async function parseSummary(
     if (msg.type === 'user') userMessageCount++
     if (msg.type === 'assistant') {
       assistantMessageCount++
-      if (msg.message?.model && !model) model = msg.message.model
+      const msgModel = msg.message?.model
+      if (msgModel && msgModel !== SYNTHETIC_MODEL && !model) model = msgModel
       const content = msg.message?.content
       if (Array.isArray(content)) {
         for (const block of content) {
@@ -136,16 +154,10 @@ export async function parseDetail(
   projectPath: string,
   projectName: string,
 ): Promise<SessionDetail> {
-  // Detect non-interactive sessions by checking head lines for queue-operation
-  const headForDetect = await readHeadLines(filePath, HEAD_LINES)
-  let isInteractive = true
-  for (const line of headForDetect) {
-    const raw = safeParse(line)
-    if (raw && (raw as { type: string }).type === 'queue-operation') {
-      isInteractive = false
-      break
-    }
-  }
+  const isInteractive = detectInteractive([
+    ...(await readHeadLines(filePath, HEAD_LINES)),
+    ...(await readTailLines(filePath, TAIL_LINES)),
+  ])
 
   const turns: Turn[] = []
   const toolFrequency: Record<string, number> = {}
@@ -154,14 +166,10 @@ export async function parseDetail(
   const skills: SkillInvocation[] = []
   const tasks: TaskItem[] = []
   const modelsSet = new Set<string>()
+  let contextModelName = 'unknown'
   let branch: string | null = null
-  const totalTokens: TokenUsage = {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadInputTokens: 0,
-    cacheCreationInputTokens: 0,
-  }
-  const tokensByModel: Record<string, TokenUsage> = {}
+  // One record per distinct API request, shared by the main and all subagent transcripts
+  const requestMap: RequestMap = new Map()
 
   // Maps for linking agent stats
   const agentByToolUseId = new Map<string, AgentInvocation>()
@@ -169,6 +177,8 @@ export async function parseDetail(
   const agentProgressToolCalls = new Map<string, Record<string, number>>()
   const agentProgressModel = new Map<string, string>()
   const agentIdByToolUseId = new Map<string, string>()
+  // Progress-line requests per dispatching tool_use id; dropped later if the agent has a subagent file
+  const progressRequestsByToolUseId = new Map<string, RequestRecord[]>()
 
   // Map for linking TaskCreate tool_use_id to pending task
   const pendingTaskByToolUseId = new Map<string, TaskItem>()
@@ -176,19 +186,71 @@ export async function parseDetail(
 
   // Context window tracking
   const contextSnapshots: ContextWindowSnapshot[] = []
+  const compactions: CompactionEvent[] = []
   let assistantTurnIndex = 0
 
-  // Dedup: skip token accumulation for repeated requestIds (same API call logged multiple times)
+  // Timeline events of this session; each PR once, at its first pr-link line
+  const events: SessionEvent[] = []
+  const seenPrKeys = new Set<string>()
+
+  // Dedup for turn.tokens and agent progress tokens (first line per requestId)
   const seenRequestIds = new Set<string>()
+
+  // Fork/resume lineage: derived-from record, else the last line carrying another session's id
+  let derivedFrom: { sessionId: string; via: string } | undefined
+  let lastForeignSessionId: string | undefined
+
+  // Claude Code's own cost: last cost-state per process (startTime); foreign ones only mark shared processes
+  const ownCostStates = new Map<number | string, RawJsonlMessage>()
+  const foreignStartTimes = new Set<number | string>()
 
   const stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
+  let lineNo = 0
 
   for await (const line of rl) {
+    lineNo++
     const msg = safeParse(line)
     if (!msg || msg.type === 'file-history-snapshot') continue
 
     if (msg.gitBranch && !branch) branch = msg.gitBranch
+
+    const originSessionId = foreignSessionId(msg, sessionId)
+    if (originSessionId) lastForeignSessionId = originSessionId
+    if (msg.type === 'cost-state') {
+      const key = msg.startTime ?? 'unknown'
+      if (originSessionId) {
+        if (typeof msg.startTime === 'number') foreignStartTimes.add(msg.startTime)
+      } else ownCostStates.set(key, msg)
+      continue
+    }
+    if (msg.type === 'derived-from' && !derivedFrom) {
+      const parent = msg.sessions?.[0]
+      if (typeof parent?.id === 'string' && parent.id && parent.id !== sessionId) {
+        derivedFrom = { sessionId: parent.id, via: parent.via ?? 'unknown' }
+      }
+    }
+
+    // Legacy progress lines carry subagent API usage
+    const progressMessage = msg.type === 'progress' ? msg.data?.message?.message : undefined
+    if (progressMessage?.usage && progressMessage.model !== SYNTHETIC_MODEL) {
+      const record: RequestRecord = {
+        requestId: msg.requestId ?? progressMessage.id ?? `line:${filePath}:${lineNo}`,
+        timestamp: msg.timestamp ?? '',
+        model: progressMessage.model ?? 'unknown',
+        source: 'subagent',
+        agentId: msg.data?.agentId,
+        usage: toRequestUsage(progressMessage.usage),
+      }
+      if (originSessionId) record.originSessionId = originSessionId
+      if (msg.parentToolUseID) {
+        const group = progressRequestsByToolUseId.get(msg.parentToolUseID) ?? []
+        group.push(record)
+        progressRequestsByToolUseId.set(msg.parentToolUseID, group)
+      } else {
+        upsertRequest(requestMap, record)
+      }
+    }
 
     // Track agent progress messages
     if (msg.type === 'progress' && msg.parentToolUseID) {
@@ -213,46 +275,10 @@ export async function parseDetail(
 
       const usage = msg.data?.message?.message?.usage
       if (usage && isNewProgressRequest) {
-        const existing = agentProgressTokens.get(parentId) ?? {
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        }
-        existing.inputTokens += usage.input_tokens ?? 0
-        existing.outputTokens += usage.output_tokens ?? 0
-        existing.cacheReadInputTokens += usage.cache_read_input_tokens ?? 0
-        existing.cacheCreationInputTokens += usage.cache_creation_input_tokens ?? 0
+        const tokens = toTokenUsage(usage)
+        const existing = agentProgressTokens.get(parentId) ?? createEmptyTokenUsage()
+        addTokens(existing, tokens)
         agentProgressTokens.set(parentId, existing)
-
-        // Also add to session-level totals for accurate cost estimation
-        const tokens = {
-          inputTokens: usage.input_tokens ?? 0,
-          outputTokens: usage.output_tokens ?? 0,
-          cacheReadInputTokens: usage.cache_read_input_tokens ?? 0,
-          cacheCreationInputTokens: usage.cache_creation_input_tokens ?? 0,
-        }
-
-        totalTokens.inputTokens += tokens.inputTokens
-        totalTokens.outputTokens += tokens.outputTokens
-        totalTokens.cacheReadInputTokens += tokens.cacheReadInputTokens
-        totalTokens.cacheCreationInputTokens += tokens.cacheCreationInputTokens
-
-        // Add to per-model tracking using model from progress message
-        const modelId = msg.data?.message?.message?.model ?? 'unknown'
-        if (modelId !== 'unknown') {
-          const modelExisting = tokensByModel[modelId] ?? {
-            inputTokens: 0,
-            outputTokens: 0,
-            cacheReadInputTokens: 0,
-            cacheCreationInputTokens: 0,
-          }
-          modelExisting.inputTokens += tokens.inputTokens
-          modelExisting.outputTokens += tokens.outputTokens
-          modelExisting.cacheReadInputTokens += tokens.cacheReadInputTokens
-          modelExisting.cacheCreationInputTokens += tokens.cacheCreationInputTokens
-          tokensByModel[modelId] = modelExisting
-        }
       }
 
       // Track tool calls within agent progress
@@ -339,43 +365,28 @@ export async function parseDetail(
         }
       }
 
-      if (msg.message.model) modelsSet.add(msg.message.model)
+      const isSynthetic = msg.message.model === SYNTHETIC_MODEL
+      if (msg.message.model && !isSynthetic) modelsSet.add(msg.message.model)
 
       if (msg.message.usage) {
-        const u = msg.message.usage
-        const tokens: TokenUsage = {
-          inputTokens: u.input_tokens ?? 0,
-          outputTokens: u.output_tokens ?? 0,
-          cacheReadInputTokens: u.cache_read_input_tokens ?? 0,
-          cacheCreationInputTokens: u.cache_creation_input_tokens ?? 0,
-        }
+        const tokens = toTokenUsage(msg.message.usage)
 
         // Deduplicate by requestId — same API call can appear in multiple JSONL lines
         const requestId = msg.requestId
         const isNewRequest = !requestId || !seenRequestIds.has(requestId)
         if (requestId) seenRequestIds.add(requestId)
 
-        if (isNewRequest) {
-          totalTokens.inputTokens += tokens.inputTokens
-          totalTokens.outputTokens += tokens.outputTokens
-          totalTokens.cacheReadInputTokens += tokens.cacheReadInputTokens
-          totalTokens.cacheCreationInputTokens += tokens.cacheCreationInputTokens
-
-          // Track per-model token usage
-          if (msg.message.model) {
-            const modelId = msg.message.model
-            const existing = tokensByModel[modelId] ?? {
-              inputTokens: 0,
-              outputTokens: 0,
-              cacheReadInputTokens: 0,
-              cacheCreationInputTokens: 0,
-            }
-            existing.inputTokens += tokens.inputTokens
-            existing.outputTokens += tokens.outputTokens
-            existing.cacheReadInputTokens += tokens.cacheReadInputTokens
-            existing.cacheCreationInputTokens += tokens.cacheCreationInputTokens
-            tokensByModel[modelId] = existing
-          }
+        if (!isSynthetic) {
+          upsertRequest(requestMap, {
+            requestId: requestId ?? msg.message.id ?? `line:${filePath}:${lineNo}`,
+            timestamp: msg.timestamp ?? '',
+            model: msg.message.model ?? 'unknown',
+            source: 'main',
+            usage: toRequestUsage(msg.message.usage),
+            ...(typeof msg.effort === 'string' && { effort: msg.effort }),
+            ...(originSessionId && { originSessionId }),
+            ...pickAttribution(msg),
+          })
         }
 
         // Track context window snapshot (always — tracks what was sent to the API, not billing)
@@ -384,7 +395,9 @@ export async function parseDetail(
           tokens.cacheReadInputTokens +
           tokens.cacheCreationInputTokens
         const lastSnapshot = contextSnapshots[contextSnapshots.length - 1]
-        if (!lastSnapshot || lastSnapshot.contextSize !== contextSize) {
+        if (msg.message.model && !isSynthetic) contextModelName = msg.message.model
+        // Synthetic (local error) messages carry zero usage — not a real context size
+        if (!isSynthetic && (!lastSnapshot || lastSnapshot.contextSize !== contextSize)) {
           contextSnapshots.push({
             turnIndex: assistantTurnIndex,
             timestamp: msg.timestamp ?? '',
@@ -402,6 +415,7 @@ export async function parseDetail(
           toolCalls,
           tokens: isNewRequest ? tokens : undefined,
           stopReason: msg.message.stop_reason,
+          requestId,
         })
         continue
       }
@@ -466,6 +480,29 @@ export async function parseDetail(
       }
     }
 
+    if (
+      !originSessionId &&
+      msg.type === 'system' &&
+      msg.subtype === 'compact_boundary' &&
+      msg.compactMetadata
+    ) {
+      const meta = msg.compactMetadata
+      compactions.push({
+        timestamp: msg.timestamp ?? '',
+        turnIndex: assistantTurnIndex,
+        trigger: meta.trigger ?? 'unknown',
+        preTokens: meta.preTokens ?? 0,
+        postTokens: meta.postTokens ?? 0,
+      })
+    }
+
+    const event = originSessionId ? null : toSessionEvent(msg)
+    if (event) {
+      const prKey = msg.type === 'pr-link' ? (msg.prUrl ?? `${msg.prRepository ?? ''}#${msg.prNumber}`) : undefined
+      if (!prKey || !seenPrKeys.has(prKey)) events.push(event)
+      if (prKey) seenPrKeys.add(prKey)
+    }
+
     // Collect errors from system messages
     if (msg.type === 'system' && msg.level === 'error') {
       errors.push({
@@ -508,88 +545,103 @@ export async function parseDetail(
   const sessionDir = filePath.replace(/\.jsonl$/, '')
   const subagentFileMap = await discoverSubagentFiles(sessionDir)
 
-  // Track which agentIds have been matched to a known agent dispatch
-  const matchedAgentIds = new Set<string>()
-
-  // Enrich agents with agentId and subagent detail (skills, tokens, tools, model)
+  // Parse every subagent file once (matched and orphan) and add its requests to the ledger
+  const subagentDetails = new Map<string, SubagentDetail>()
+  const subagentMetas = new Map<string, SubagentMeta>()
   await Promise.all(
-    agents.map(async (agent) => {
-      const agentId = agentIdByToolUseId.get(agent.toolUseId)
-      if (!agentId) return
-
-      agent.agentId = agentId
-      matchedAgentIds.add(agentId)
-
-      const subagentFilePath = subagentFileMap.get(agentId)
-      if (!subagentFilePath) return
-
+    Array.from(subagentFileMap, async ([agentId, subagentFilePath]) => {
+      const meta = await readSubagentMeta(subagentFilePath)
+      if (meta) subagentMetas.set(agentId, meta)
       try {
-        const detail = await parseSubagentDetail(subagentFilePath)
-        mergeSubagentData(
-          agent,
-          detail,
-          agentProgressTokens.get(agent.toolUseId),
-          totalTokens,
-          tokensByModel,
-        )
+        subagentDetails.set(agentId, await parseSubagentDetail(subagentFilePath, agentId, sessionId))
       } catch {
         // Subagent file is not readable — skip
       }
     }),
   )
+  // agent-<id>.meta.json names its dispatching tool_use: link dispatches the transcript left unlinked
+  for (const [agentId, meta] of subagentMetas) {
+    if (meta.toolUseId && !agentIdByToolUseId.has(meta.toolUseId)) {
+      agentIdByToolUseId.set(meta.toolUseId, agentId)
+    }
+  }
+  for (const agentId of subagentFileMap.keys()) {
+    for (const record of subagentDetails.get(agentId)?.requests ?? []) {
+      upsertRequest(requestMap, record)
+    }
+  }
+  // A readable subagent file is the complete source: progress records only count for agents without one
+  for (const [toolUseId, group] of progressRequestsByToolUseId) {
+    const agentId = agentIdByToolUseId.get(toolUseId) ?? group.find((r) => r.agentId)?.agentId
+    if (agentId && subagentDetails.has(agentId)) continue
+    for (const record of group) upsertRequest(requestMap, { ...record, agentId })
+  }
 
-  // Task 6: Handle orphan subagent files (files not matched to any agent dispatch)
-  for (const [agentId, subagentFilePath] of subagentFileMap) {
-    if (matchedAgentIds.has(agentId)) continue
+  // Track which agentIds have been matched to a known agent dispatch
+  const matchedAgentIds = new Set<string>()
 
-    try {
-      const detail = await parseSubagentDetail(subagentFilePath)
+  // Enrich agents with agentId and subagent detail (skills, tokens, tools, model)
+  for (const agent of agents) {
+    const agentId = agentIdByToolUseId.get(agent.toolUseId)
+    if (!agentId) continue
 
-      const hasTokens = detail.tokens.inputTokens > 0 || detail.tokens.outputTokens > 0
-      const hasActivity = hasTokens || detail.skills.length > 0 || detail.totalToolUseCount > 0
+    agent.agentId = agentId
+    matchedAgentIds.add(agentId)
 
-      // Add tokens to session-level totals
-      if (hasTokens) {
-        addTokens(totalTokens, detail.tokens)
+    const detail = subagentDetails.get(agentId)
+    if (detail) mergeSubagentData(agent, detail)
+  }
 
-        // Add to per-model tracking
-        if (detail.model) {
-          const existing = tokensByModel[detail.model] ?? createEmptyTokenUsage()
-          addTokens(existing, detail.tokens)
-          tokensByModel[detail.model] = existing
-        }
-      }
+  // Handle orphan subagent files (files not matched to any agent dispatch)
+  for (const agentId of subagentFileMap.keys()) {
+    const detail = subagentDetails.get(agentId)
+    if (!detail || matchedAgentIds.has(agentId)) continue
 
-      // Merge tool calls into session-level tool frequency
-      for (const [toolName, count] of Object.entries(detail.toolCalls)) {
-        toolFrequency[toolName] = (toolFrequency[toolName] ?? 0) + count
-      }
+    const hasTokens = detail.tokens.inputTokens > 0 || detail.tokens.outputTokens > 0
+    const hasActivity = hasTokens || detail.skills.length > 0 || detail.totalToolUseCount > 0
 
-      // Push a synthetic AgentInvocation for this orphan subagent only if meaningful
-      if (hasActivity) {
-        agents.push({
-          subagentType: 'unknown',
-          description: '',
-          timestamp: '',
-          toolUseId: `orphan-${agentId}`,
-          agentId,
-          tokens: detail.tokens,
-          toolCalls: detail.toolCalls,
-          model: detail.model,
-          totalToolUseCount: detail.totalToolUseCount,
-          skills: detail.skills,
-        })
-      }
-    } catch {
-      // Subagent file not readable — skip
+    // Merge tool calls into session-level tool frequency
+    for (const [toolName, count] of Object.entries(detail.toolCalls)) {
+      toolFrequency[toolName] = (toolFrequency[toolName] ?? 0) + count
+    }
+
+    // Push a synthetic AgentInvocation for this orphan subagent only if meaningful
+    if (hasActivity) {
+      agents.push({
+        subagentType: subagentMetas.get(agentId)?.agentType ?? 'unknown',
+        description: subagentMetas.get(agentId)?.description ?? '',
+        timestamp: '',
+        toolUseId: `orphan-${agentId}`,
+        agentId,
+        tokens: detail.tokens,
+        toolCalls: detail.toolCalls,
+        model: detail.model,
+        totalToolUseCount: detail.totalToolUseCount,
+        skills: detail.skills,
+      })
     }
   }
 
+  // Totals are derived from the request ledger
+  const requests = Array.from(requestMap.values()).sort((a, b) =>
+    a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0,
+  )
+  const totalTokens = sumRequestTokens(requests)
+  const tokensByModel = sumRequestTokensByModel(requests)
+  const hasInherited = requests.some((r) => r.originSessionId)
+  const ownTokensByModel = hasInherited
+    ? sumRequestTokensByModel(requests.filter((r) => !r.originSessionId))
+    : undefined
+  const parentSession =
+    derivedFrom ??
+    (lastForeignSessionId ? { sessionId: lastForeignSessionId, via: 'history' } : undefined)
+  const claudeCodeCost = buildClaudeCodeCost([...ownCostStates.values()], foreignStartTimes)
+
   // Build context window data
-  const modelName = modelsSet.size > 0 ? Array.from(modelsSet)[0] : 'unknown'
   const contextWindow = buildContextWindowData(
     contextSnapshots,
-    modelName,
+    contextModelName,
+    compactions,
   )
 
   return {
@@ -608,6 +660,11 @@ export async function parseDetail(
     skills,
     tasks,
     contextWindow,
+    events: events.sort((a, b) => a.timestamp.localeCompare(b.timestamp)),
+    requests,
+    ...(ownTokensByModel && { ownTokensByModel }),
+    ...(parentSession && { parentSession }),
+    ...(claudeCodeCost && { claudeCodeCost }),
   }
 }
 
@@ -656,6 +713,8 @@ interface SubagentDetail {
   toolCalls: Record<string, number>
   model?: string
   totalToolUseCount: number
+  /** Distinct requests in this file (source 'subagent'). */
+  requests: RequestRecord[]
 }
 
 /**
@@ -675,18 +734,14 @@ interface SubagentDetail {
  */
 async function parseSubagentDetail(
   subagentFilePath: string,
+  agentId: string,
+  sessionId: string,
 ): Promise<SubagentDetail> {
   const skills: SkillInvocation[] = []
-  const tokens: TokenUsage = {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadInputTokens: 0,
-    cacheCreationInputTokens: 0,
-  }
   const toolCalls: Record<string, number> = {}
   let model: string | undefined
   let totalToolUseCount = 0
-  const seenRequestIds = new Set<string>()
+  const requestMap: RequestMap = new Map()
 
   const stream = fs.createReadStream(subagentFilePath, { encoding: 'utf-8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
@@ -694,7 +749,9 @@ async function parseSubagentDetail(
   let lineCount = 0
   const MAX_LINES_FOR_INJECTED = 20
 
+  let lineNo = 0
   for await (const line of rl) {
+    lineNo++
     const msg = safeParse(line)
     if (!msg) continue
     lineCount++
@@ -724,24 +781,25 @@ async function parseSubagentDetail(
 
     // Extract data from assistant messages
     if (msg.type === 'assistant' && msg.message) {
-      const requestId = msg.requestId
-
-      // Only count tokens once per API call (messages from same call share requestId)
-      const isNewRequest = !requestId || !seenRequestIds.has(requestId)
-      if (requestId) seenRequestIds.add(requestId)
-
       // Extract model (use the first one found, which is the actual model)
-      if (msg.message.model && !model) {
+      if (msg.message.model && msg.message.model !== SYNTHETIC_MODEL && !model) {
         model = msg.message.model
       }
 
-      // Accumulate tokens across all requests (cumulative total for the subagent)
-      if (isNewRequest && msg.message.usage) {
-        const u = msg.message.usage
-        tokens.inputTokens += u.input_tokens ?? 0
-        tokens.outputTokens += u.output_tokens ?? 0
-        tokens.cacheReadInputTokens += u.cache_read_input_tokens ?? 0
-        tokens.cacheCreationInputTokens += u.cache_creation_input_tokens ?? 0
+      // One record per API request (largest output_tokens wins across repeated lines)
+      if (msg.message.usage && msg.message.model !== SYNTHETIC_MODEL) {
+        const originSessionId = foreignSessionId(msg, sessionId)
+        upsertRequest(requestMap, {
+          requestId: msg.requestId ?? msg.message.id ?? `line:${subagentFilePath}:${lineNo}`,
+          timestamp: msg.timestamp ?? '',
+          model: msg.message.model ?? 'unknown',
+          source: 'subagent',
+          agentId,
+          usage: toRequestUsage(msg.message.usage),
+          ...(typeof msg.effort === 'string' && { effort: msg.effort }),
+          ...(originSessionId && { originSessionId }),
+          ...pickAttribution(msg),
+        })
       }
 
       // Extract tool calls and skills from content blocks
@@ -770,39 +828,59 @@ async function parseSubagentDetail(
     }
   }
 
-  return { skills, tokens, toolCalls, model, totalToolUseCount }
+  const requests = Array.from(requestMap.values())
+  return { skills, tokens: sumRequestTokens(requests), toolCalls, model, totalToolUseCount, requests }
 }
 
 // --- Context window helpers ---
 
-function getContextLimit(_modelName: string): number {
-  return 200_000
+const DEFAULT_CONTEXT_LIMIT = 200_000
+const LARGE_CONTEXT_LIMIT = 1_000_000
+
+/**
+ * Context window by model id. Claude 4.6+ (and every 5.x, fable, mythos) = 1M;
+ * Haiku 4.5 and older = 200k. `[1m]` suffix forces 1M. Unknown ids = 200k.
+ */
+function getContextLimit(modelName: string): number {
+  if (/\[1m\]$/i.test(modelName)) return LARGE_CONTEXT_LIMIT
+  const id = modelName.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '')
+  const m = id.match(/^claude-([a-z]+)(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?:-|$)/)
+  if (!m) return DEFAULT_CONTEXT_LIMIT
+  const [, family, majorStr, minorStr] = m
+  if (family === 'fable' || family === 'mythos') return LARGE_CONTEXT_LIMIT
+  if (!majorStr) return DEFAULT_CONTEXT_LIMIT
+  const major = Number(majorStr)
+  const minor = Number(minorStr ?? 0)
+  return major >= 5 || (major === 4 && minor >= 6) ? LARGE_CONTEXT_LIMIT : DEFAULT_CONTEXT_LIMIT
 }
 
-function buildContextWindowData(
+export function buildContextWindowData(
   snapshots: ContextWindowSnapshot[],
   modelName: string,
+  compactions: CompactionEvent[] = [],
 ): ContextWindowData | null {
   if (snapshots.length === 0) return null
 
-  const contextLimit = getContextLimit(modelName)
-  const autocompactBuffer = Math.round(contextLimit * 0.165)
-  const systemOverhead = snapshots[0].contextSize
+  const maxObserved = snapshots.reduce((max, s) => Math.max(max, s.contextSize), 0)
+  const lookedUpLimit = getContextLimit(modelName)
+  // Observed usage beyond the looked-up limit proves the larger window
+  const contextLimit = maxObserved > lookedUpLimit ? LARGE_CONTEXT_LIMIT : lookedUpLimit
+  const firstRequestSize = snapshots[0].contextSize
   const currentContextSize = snapshots[snapshots.length - 1].contextSize
-  const messagesEstimate = Math.max(0, currentContextSize - systemOverhead)
+  const messagesEstimate = Math.max(0, currentContextSize - firstRequestSize)
   const freeSpace = Math.max(0, contextLimit - currentContextSize)
   const usagePercent = Math.round((currentContextSize / contextLimit) * 100)
 
   return {
     contextLimit,
     modelName,
-    systemOverhead,
+    firstRequestSize,
     currentContextSize,
     messagesEstimate,
     freeSpace,
-    autocompactBuffer,
     usagePercent,
     snapshots,
+    compactions,
   }
 }
 
@@ -817,70 +895,199 @@ function createEmptyTokenUsage(): TokenUsage {
   }
 }
 
+type RawUsage = NonNullable<NonNullable<RawJsonlMessage['message']>['usage']>
+
+type RequestMap = Map<string, RequestRecord>
+
+function toRequestUsage(u: RawUsage): RequestUsage {
+  const cacheCreationInputTokens = u.cache_creation_input_tokens ?? 0
+  const cacheCreation1hInputTokens = u.cache_creation?.ephemeral_1h_input_tokens ?? 0
+  const usage: RequestUsage = {
+    inputTokens: u.input_tokens ?? 0,
+    outputTokens: u.output_tokens ?? 0,
+    cacheReadInputTokens: u.cache_read_input_tokens ?? 0,
+    cacheCreationInputTokens,
+    cacheCreation5mInputTokens:
+      u.cache_creation?.ephemeral_5m_input_tokens ?? cacheCreationInputTokens - cacheCreation1hInputTokens,
+    cacheCreation1hInputTokens,
+    webSearchRequests: u.server_tool_use?.web_search_requests ?? 0,
+    webFetchRequests: u.server_tool_use?.web_fetch_requests ?? 0,
+  }
+  if (u.speed !== undefined) usage.speed = u.speed
+  if (u.service_tier !== undefined) usage.serviceTier = u.service_tier
+  if (u.inference_geo !== undefined) usage.inferenceGeo = u.inference_geo
+  const thinking = u.output_tokens_details?.thinking_tokens
+  if (typeof thinking === 'number') usage.thinkingTokens = thinking
+  return usage
+}
+
+const HOOK_FAILURE_TYPE = /error|fail|block|cancel|timeout/i
+
+/** Timeline event for a pr-link, compact_boundary, model_refusal_fallback or failed hook line; null otherwise. Never copies transcript text. */
+export function toSessionEvent(msg: RawJsonlMessage): SessionEvent | null {
+  const timestamp = msg.timestamp ?? ''
+  if (msg.type === 'pr-link' && (msg.prUrl || msg.prNumber !== undefined)) {
+    const label = `PR #${msg.prNumber ?? '?'}${msg.prRepository ? ` (${msg.prRepository})` : ''}`
+    const url = msg.prUrl && /^https?:\/\//.test(msg.prUrl) ? msg.prUrl : undefined
+    return { kind: 'pull-request', timestamp, label, ...(url && { url }) }
+  }
+  if (msg.type === 'system' && msg.subtype === 'compact_boundary' && msg.compactMetadata) {
+    const { trigger = 'unknown', preTokens = 0, postTokens = 0 } = msg.compactMetadata
+    const label = `${trigger.charAt(0).toUpperCase()}${trigger.slice(1)} compaction ${formatTokenCount(preTokens)} → ${formatTokenCount(postTokens)}`
+    return { kind: 'compaction', timestamp, label }
+  }
+  if (msg.type === 'system' && msg.subtype === 'model_refusal_fallback') {
+    const short = (m?: string): string => (m ?? 'unknown').replace(/^claude-/, '')
+    const category = msg.apiRefusalCategory ? ` (${msg.apiRefusalCategory})` : ''
+    const label = `Refusal${category}: ${short(msg.originalModel)} → ${short(msg.fallbackModel)}`
+    return { kind: 'refusal', timestamp, label }
+  }
+  const a = msg.attachment
+  if (msg.type === 'attachment' && a?.type?.startsWith('hook_')) {
+    const exitFailed = typeof a.exitCode === 'number' && a.exitCode !== 0
+    if (!exitFailed && !HOOK_FAILURE_TYPE.test(a.type)) return null
+    const reason = exitFailed ? `exit ${a.exitCode}` : a.type
+    return { kind: 'hook-failure', timestamp, label: `Hook failed: ${a.hookName ?? a.hookEvent ?? 'unknown'} (${reason})` }
+  }
+  return null
+}
+
+/** The line's sessionId when it is a non-empty id other than `ownSessionId` (history copied by a fork/resume). */
+export function foreignSessionId(msg: RawJsonlMessage, ownSessionId: string): string | undefined {
+  return typeof msg.sessionId === 'string' && msg.sessionId && msg.sessionId !== ownSessionId
+    ? msg.sessionId
+    : undefined
+}
+
+/** Sums the final cost-state record of each process (one entry per startTime in `own`); undefined when `own` is empty. */
+export function buildClaudeCodeCost(
+  own: RawJsonlMessage[],
+  foreignStartTimes: Set<number | string>,
+): ClaudeCodeCost | undefined {
+  if (own.length === 0) return undefined
+  const cost: ClaudeCodeCost = { totalUSD: 0, processCount: own.length, byModel: {}, sharedProcess: false }
+  for (const msg of own) {
+    cost.totalUSD += msg.totalCostUSD ?? 0
+    if (foreignStartTimes.has(msg.startTime ?? 'unknown')) cost.sharedProcess = true
+    for (const [model, u] of Object.entries(msg.modelUsage ?? {})) {
+      const m = (cost.byModel[model] ??= {
+        costUSD: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        cacheReadInputTokens: 0,
+        cacheCreation5mInputTokens: 0,
+        cacheCreation1hInputTokens: 0,
+        webSearchRequests: 0,
+      })
+      m.costUSD += u.costUSD ?? 0
+      m.inputTokens += u.inputTokens ?? 0
+      m.outputTokens += u.outputTokens ?? 0
+      m.thinkingTokens += u.thinkingTokens ?? 0
+      m.cacheReadInputTokens += u.cacheReadInputTokens ?? 0
+      m.cacheCreation5mInputTokens += u.cacheCreationEphemeral5mInputTokens ?? 0
+      m.cacheCreation1hInputTokens += u.cacheCreationEphemeral1hInputTokens ?? 0
+      m.webSearchRequests += u.webSearchRequests ?? 0
+    }
+  }
+  return cost
+}
+
+/** First line creates the record; a later line replaces usage only when its output_tokens is strictly larger. Effort keeps the first value seen. */
+function upsertRequest(map: RequestMap, record: RequestRecord): void {
+  const existing = map.get(record.requestId)
+  if (!existing) {
+    // Copy so later replacements never mutate the caller's record (e.g. SubagentDetail.requests)
+    map.set(record.requestId, { ...record, usage: { ...record.usage } })
+    return
+  }
+  if (record.usage.outputTokens > existing.usage.outputTokens) {
+    existing.usage = record.usage
+    if (existing.model === 'unknown') existing.model = record.model
+  }
+  if (existing.effort === undefined && record.effort !== undefined) existing.effort = record.effort
+  for (const key of ATTRIBUTION_KEYS) {
+    if (!existing[key] && record[key]) existing[key] = record[key]
+  }
+}
+
+const ATTRIBUTION_KEYS = ['attributionSkill', 'attributionPlugin', 'attributionMcpServer', 'attributionMcpTool'] as const
+
+/** Attribution fields of a raw line that are non-empty strings. */
+function pickAttribution(msg: RawJsonlMessage): Partial<Pick<RequestRecord, (typeof ATTRIBUTION_KEYS)[number]>> {
+  const out: Partial<Pick<RequestRecord, (typeof ATTRIBUTION_KEYS)[number]>> = {}
+  for (const key of ATTRIBUTION_KEYS) {
+    const v = msg[key]
+    if (typeof v === 'string' && v) out[key] = v
+  }
+  return out
+}
+
+/** One request's usage as TokenUsage (apiCalls 1); the 1h and thinking fields are only set when non-zero. */
+function usageToTokens(u: RequestUsage): TokenUsage {
+  const tokens: TokenUsage = {
+    inputTokens: u.inputTokens,
+    outputTokens: u.outputTokens,
+    cacheReadInputTokens: u.cacheReadInputTokens,
+    cacheCreationInputTokens: u.cacheCreationInputTokens,
+    apiCalls: 1,
+  }
+  if (u.cacheCreation1hInputTokens) tokens.cacheCreation1hInputTokens = u.cacheCreation1hInputTokens
+  if (u.thinkingTokens) tokens.thinkingTokens = u.thinkingTokens
+  return tokens
+}
+
+/** Convert raw API usage to TokenUsage; the 1h field is only set when non-zero. */
+function toTokenUsage(u: RawUsage): TokenUsage {
+  return usageToTokens(toRequestUsage(u))
+}
+
+/** Sum of all records; apiCalls = record count (absent when empty). */
+export function sumRequestTokens(records: RequestRecord[]): TokenUsage {
+  const total = createEmptyTokenUsage()
+  for (const r of records) addTokens(total, usageToTokens(r.usage))
+  return total
+}
+
+/** Per-model sums of records, excluding model 'unknown'. */
+export function sumRequestTokensByModel(records: RequestRecord[]): Record<string, TokenUsage> {
+  const byModel: Record<string, TokenUsage> = {}
+  for (const r of records) {
+    if (r.model === 'unknown') continue
+    addTokens((byModel[r.model] ??= createEmptyTokenUsage()), usageToTokens(r.usage))
+  }
+  return byModel
+}
+
 function addTokens(target: TokenUsage, source: TokenUsage): void {
   target.inputTokens += source.inputTokens
   target.outputTokens += source.outputTokens
   target.cacheReadInputTokens += source.cacheReadInputTokens
   target.cacheCreationInputTokens += source.cacheCreationInputTokens
-}
-
-function subtractTokens(target: TokenUsage, source: TokenUsage): void {
-  target.inputTokens -= source.inputTokens
-  target.outputTokens -= source.outputTokens
-  target.cacheReadInputTokens -= source.cacheReadInputTokens
-  target.cacheCreationInputTokens -= source.cacheCreationInputTokens
+  if (source.cacheCreation1hInputTokens) {
+    target.cacheCreation1hInputTokens =
+      (target.cacheCreation1hInputTokens ?? 0) + source.cacheCreation1hInputTokens
+  }
+  if (source.thinkingTokens) target.thinkingTokens = (target.thinkingTokens ?? 0) + source.thinkingTokens
+  if (source.apiCalls) target.apiCalls = (target.apiCalls ?? 0) + source.apiCalls
 }
 
 /**
- * Merge subagent detail data into an agent invocation with double-count prevention.
+ * Merge subagent detail data into an agent invocation.
  *
  * - Always sets skills from subagent detail (most complete source).
- * - If subagent has tokens AND progress tokens were already counted:
- *   subtract progress tokens from session totals first, then add subagent tokens.
- * - If subagent has tokens but NO progress tokens: just add to totals.
- * - Merges tool calls, model, totalToolUseCount.
+ * - Uses subagent file tokens when present; otherwise keeps progress tokens.
+ * - Merges tool calls and totalToolUseCount.
+ * - Model: the transcript's actual model wins over the alias requested in the
+ *   Agent tool input (e.g. 'sonnet'); the alias stays only when no transcript model exists.
+ * Session totals are not touched here: they come from the request ledger.
  */
-function mergeSubagentData(
-  agent: AgentInvocation,
-  detail: SubagentDetail,
-  progressTokens: TokenUsage | undefined,
-  totalTokens: TokenUsage,
-  tokensByModel: Record<string, TokenUsage>,
-): void {
+function mergeSubagentData(agent: AgentInvocation, detail: SubagentDetail): void {
   // Always set skills from subagent JSONL (most complete source)
   agent.skills = detail.skills
 
-  // Token merge with double-count prevention
   if (detail.tokens.inputTokens > 0 || detail.tokens.outputTokens > 0) {
-    if (progressTokens) {
-      // Progress tokens were already added to session totals — replace them
-      // Subtract the progress tokens that were previously added
-      subtractTokens(totalTokens, progressTokens)
-
-      // If progress tokens were tracked per-model, subtract from the old model.
-      // agent.model was set from agentProgressModel (same model used when adding
-      // progress tokens to tokensByModel), so the key is guaranteed to match.
-      const progressModel = agent.model
-      if (progressModel && tokensByModel[progressModel]) {
-        subtractTokens(tokensByModel[progressModel], progressTokens)
-      }
-    }
-
-    // Set agent-level tokens from the more accurate subagent JSONL
     agent.tokens = detail.tokens
-
-    // Add subagent tokens to session-level totals
-    addTokens(totalTokens, detail.tokens)
-
-    // Add to per-model tracking
-    if (detail.model) {
-      const existing = tokensByModel[detail.model] ?? createEmptyTokenUsage()
-      addTokens(existing, detail.tokens)
-      tokensByModel[detail.model] = existing
-    }
-  } else if (!agent.tokens && progressTokens) {
-    // Subagent JSONL has no tokens — keep progress tokens as-is
-    agent.tokens = progressTokens
   }
 
   // Merge tool calls (prefer subagent detail, fallback to progress)
@@ -894,7 +1101,7 @@ function mergeSubagentData(
   // assistant messages already track tool_use blocks. Orphan handling has its own
   // toolFrequency merge because orphan agents have no main-session dispatch.
 
-  if (!agent.model && detail.model) {
+  if (detail.model) {
     agent.model = detail.model
   }
 
@@ -944,7 +1151,7 @@ async function readTailLines(
   return lines.slice(-count)
 }
 
-function safeParse(line: string): RawJsonlMessage | null {
+export function safeParse(line: string): RawJsonlMessage | null {
   try {
     return JSON.parse(line) as RawJsonlMessage
   } catch {
@@ -952,7 +1159,7 @@ function safeParse(line: string): RawJsonlMessage | null {
   }
 }
 
-function extractToolResultText(block: {
+export function extractToolResultText(block: {
   text?: string
   content?: string | Array<{ type: string; text?: string }>
 }): string | undefined {

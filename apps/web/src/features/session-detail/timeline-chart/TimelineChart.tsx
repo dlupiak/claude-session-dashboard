@@ -5,7 +5,7 @@ import type {
   TooltipItem,
   AgentLaneData,
 } from './timeline-types'
-import { getToolColor } from './timeline-colors'
+import { EVENT_COLORS, getToolColor } from './timeline-colors'
 
 const LEFT_MARGIN = 90
 const RIGHT_MARGIN = 16
@@ -69,6 +69,7 @@ export function TimelineChart({ data, width, onHover }: Props) {
   // Calculate total height
   const hasSkills = data.skillMarkers.length > 0
   const hasErrors = data.errorMarkers.length > 0
+  const hasEvents = data.eventMarkers.length > 0
   let currentY = TOP_MARGIN
 
   const mainLaneY = currentY
@@ -92,6 +93,13 @@ export function TimelineChart({ data, width, onHover }: Props) {
   if (hasErrors) {
     currentY += LANE_GAP
     errorRowY = currentY
+    currentY += LANE_HEIGHT
+  }
+
+  let eventRowY = 0
+  if (hasEvents) {
+    currentY += LANE_GAP
+    eventRowY = currentY
     currentY += LANE_HEIGHT
   }
 
@@ -321,6 +329,62 @@ export function TimelineChart({ data, width, onHover }: Props) {
                   strokeLinecap="round"
                 />
                 <title>{err.type}: {err.message}</title>
+              </g>
+            )
+          })}
+        </>
+      )}
+
+      {/* Session event markers row (PRs, compactions, refusals, hook failures) */}
+      {hasEvents && (
+        <>
+          <text
+            x={4}
+            y={eventRowY + LANE_HEIGHT / 2 + 4}
+            className="fill-gray-400/70 text-[11px] font-medium"
+          >
+            Events
+          </text>
+          <line
+            x1={LEFT_MARGIN}
+            y1={eventRowY + LANE_HEIGHT / 2}
+            x2={chartWidth - RIGHT_MARGIN}
+            y2={eventRowY + LANE_HEIGHT / 2}
+            stroke="var(--color-gray-800)"
+            strokeWidth={1}
+            strokeDasharray="2,4"
+          />
+          {data.eventMarkers.map((ev, i) => {
+            const cx = toX(ev.relativeX)
+            const cy = eventRowY + LANE_HEIGHT / 2
+            return (
+              <g
+                key={`ev-${i}`}
+                className="cursor-pointer hover:opacity-100"
+                opacity={0.85}
+                onMouseEnter={(e) =>
+                  onHover(
+                    {
+                      kind: 'event',
+                      eventKind: ev.kind,
+                      label: ev.label,
+                      ...(ev.url && { url: ev.url }),
+                      timestamp: new Date(ev.timestampMs).toISOString(),
+                    },
+                    getPosition(e),
+                  )
+                }
+                onMouseLeave={() => onHover(null, { x: 0, y: 0 })}
+              >
+                <rect
+                  x={cx - 1.5}
+                  y={cy - 7}
+                  width={3}
+                  height={14}
+                  rx={1}
+                  fill={EVENT_COLORS[ev.kind]}
+                />
+                <title>{ev.label}</title>
               </g>
             )
           })}

@@ -397,6 +397,7 @@ function createMockSessionDetail(overrides: Partial<SessionDetail> = {}): Sessio
     projectName: 'test-project',
     branch: 'main',
     isInteractive: true,
+    requests: [],
     turns: [],
     totalTokens: {
       inputTokens: 0,
@@ -412,6 +413,7 @@ function createMockSessionDetail(overrides: Partial<SessionDetail> = {}): Sessio
     skills: [],
     tasks: [],
     contextWindow: null,
+    events: [],
     ...overrides,
   }
 }

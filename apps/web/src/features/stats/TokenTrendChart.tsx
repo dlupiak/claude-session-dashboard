@@ -11,6 +11,7 @@ import {
 import { format, parseISO, startOfISOWeek } from 'date-fns'
 import type { DailyModelTokens } from '@/lib/parsers/types'
 import { formatTokenCount } from '@/lib/utils/format'
+import { fillMissingDays } from './fill-days'
 
 const COLORS = ['#d97757', '#8b5cf6', '#10b981', '#f59e0b', '#ef4444', '#b07cc5']
 
@@ -126,16 +127,19 @@ interface CustomTooltipProps {
     color: string
   }>
   label?: string
+  labels: Map<string, string>
 }
 
-function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
+function CustomTooltip({ active, payload, label, labels }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null
 
   const total = payload.reduce((sum, entry) => sum + entry.value, 0)
 
   return (
     <div className="rounded-lg border border-gray-700 bg-gray-800 p-3 text-xs shadow-lg">
-      <p className="mb-2 font-medium text-gray-300">{label}</p>
+      <p className="mb-2 font-medium text-gray-300">
+        {(label && labels.get(label)) ?? label}
+      </p>
       {payload
         .filter((entry) => entry.value > 0)
         .sort((a, b) => b.value - a.value)
@@ -178,11 +182,17 @@ export function TokenTrendChart({ data }: { data: DailyModelTokens[] }) {
   }, [topModels, hasOther])
 
   const chartData = useMemo(() => {
+    const filled = fillMissingDays(data, (date) => ({ date, tokensByModel: {} }))
     if (granularity === 'weekly') {
-      return processWeekly(data, topModels, hasOther)
+      return processWeekly(filled, topModels, hasOther)
     }
-    return processDaily(data, topModels, hasOther)
+    return processDaily(filled, topModels, hasOther)
   }, [data, topModels, hasOther, granularity])
+
+  const labelByKey = useMemo(
+    () => new Map(chartData.map((e) => [e.sortKey, e.dateLabel])),
+    [chartData],
+  )
 
   if (data.length === 0) {
     return (
@@ -242,7 +252,10 @@ export function TokenTrendChart({ data }: { data: DailyModelTokens[] }) {
           <AreaChart data={chartData}>
             <CartesianGrid strokeDasharray="3 3" stroke="var(--color-gray-800)" />
             <XAxis
-              dataKey="dateLabel"
+              dataKey="sortKey"
+              tickFormatter={(sortKey: string) =>
+                format(parseISO(sortKey), 'MMM d')
+              }
               tick={{ fill: 'var(--color-gray-500)', fontSize: 10 }}
               tickLine={false}
             />
@@ -252,7 +265,7 @@ export function TokenTrendChart({ data }: { data: DailyModelTokens[] }) {
               axisLine={false}
               tickFormatter={(value: number) => formatTokenCount(value)}
             />
-            <Tooltip content={<CustomTooltip />} />
+            <Tooltip content={<CustomTooltip labels={labelByKey} />} />
             {allModelKeys.map((model, i) => (
               <Area
                 key={model}

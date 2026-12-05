@@ -95,7 +95,10 @@ function SessionDetailPage() {
             {startedAt && <span>{formatDateTime(startedAt)}</span>}
             <span>{formatDuration(durationMs)}</span>
             <span>{detail.turns.length} turns</span>
-            <CostSummaryLine tokensByModel={detail.tokensByModel} />
+            <CostSummaryLine
+              tokensByModel={detail.ownTokensByModel ?? detail.tokensByModel}
+              ownOnly={detail.ownTokensByModel !== undefined}
+            />
           </div>
           {detail.models.length > 0 && (
             <div className="mt-1 flex gap-1">
@@ -132,13 +135,23 @@ function SessionDetailPage() {
 
       {/* Stats grid */}
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-        <ContextWindowPanel contextWindow={detail.contextWindow} tokens={detail.totalTokens} />
+        <ContextWindowPanel
+          contextWindow={detail.contextWindow}
+          tokens={detail.totalTokens}
+          requests={detail.requests}
+        />
         <ToolUsagePanel toolFrequency={detail.toolFrequency} />
       </div>
 
       {/* Cost estimation */}
       <div className="mt-4">
-        <CostEstimationPanel tokensByModel={detail.tokensByModel} />
+        <CostEstimationPanel
+          tokensByModel={detail.tokensByModel}
+          ownTokensByModel={detail.ownTokensByModel}
+          parentSession={detail.parentSession}
+          projectPath={project}
+          claudeCodeCost={detail.claudeCodeCost}
+        />
       </div>
 
       {/* Agent Dispatches */}
@@ -167,6 +180,7 @@ function SessionDetailPage() {
           agents={detail.agents}
           skills={detail.skills}
           errors={detail.errors}
+          events={detail.events}
         />
       </div>
 

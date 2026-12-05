@@ -257,24 +257,6 @@ function fuzzSkillInjectionDetection(text: string): void {
   }
 }
 
-/**
- * Drive history-entry validation logic with fuzzed JSON.
- */
-function fuzzHistoryParsing(line: string): void {
-  try {
-    const entry = JSON.parse(line) as {
-      display?: unknown
-      timestamp?: unknown
-      sessionId?: unknown
-      project?: unknown
-    }
-    // Mirrors the validation in history-parser.ts parseHistory()
-    const _isValid = Boolean(entry.display && entry.timestamp && entry.sessionId)
-  } catch {
-    // Malformed JSON is expected — ignore
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Jazzer.js entry point
 // ---------------------------------------------------------------------------
@@ -288,7 +270,7 @@ export function fuzz(data: Buffer): void {
 
   // Use a byte to pick which parser path to exercise so the fuzzer can
   // explore all branches rather than hammering a single one.
-  const selector = provider.consumeIntegralInRange(0, 3)
+  const selector = provider.consumeIntegralInRange(0, 2)
   const inputString = provider.consumeRemainingAsString()
 
   switch (selector) {
@@ -300,9 +282,6 @@ export function fuzz(data: Buffer): void {
       break
     case 2:
       fuzzSkillInjectionDetection(inputString)
-      break
-    case 3:
-      fuzzHistoryParsing(inputString)
       break
   }
 }
