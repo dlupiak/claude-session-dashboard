@@ -5,7 +5,7 @@ export function parseTokenCell(s: string): number | null {
   const m = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(s.trim().replace(/^~/, '').replace(/,/g, ''))
   if (!m) return null
   const mult = m[2]?.toLowerCase() === 'm' ? 1e6 : m[2] ? 1e3 : 1
-  return Math.round(parseFloat(m[1]) * mult)
+  return Math.round(parseFloat(m[1]!) * mult)
 }
 
 const USED_NAMES = new Set([
@@ -86,9 +86,9 @@ function tableRows(lines: string[], heading: RegExp): string[][] | null {
   if (start < 0) return null
   const rows: string[][] = []
   let i = start + 1
-  while (i < lines.length && lines[i].trim() === '') i++ // blank lines between heading and table
+  while (i < lines.length && lines[i]!.trim() === '') i++ // blank lines between heading and table
   for (; i < lines.length; i++) {
-    const l = lines[i].trim()
+    const l = lines[i]!.trim()
     if (!l.startsWith('|')) break
     if (/^\|[\s\-|:]+\|$/.test(l)) continue
     rows.push(l.replace(/^\||\|$/g, '').split('|').map((c) => c.trim()))
@@ -100,7 +100,7 @@ function tableRows(lines: string[], heading: RegExp): string[][] | null {
 function subTable(lines: string[], heading: RegExp, labelHeader: RegExp): ContextUsageItem[] | undefined {
   const rows = tableRows(lines, heading)
   if (!rows?.length) return undefined
-  const header = rows[0]
+  const header = rows[0]!
   const tokIdx = header.findIndex((h) => /^tokens$/i.test(h))
   const labelIdx = header.findIndex((h) => labelHeader.test(h))
   if (tokIdx < 0 || labelIdx < 0) return undefined
@@ -124,16 +124,17 @@ function fromMarkdown(timestamp: string, contentText: string): ContextUsageRepor
   const text = lines.join('\n')
   const totals = /\*\*Tokens:\*\*\s*([\d.,]+[km]?)\s*\/\s*([\d.,]+[km]?)\s*\((\d+(?:\.\d+)?)%\)/i.exec(text)
   if (!totals) return null
-  const totalTokens = parseTokenCell(totals[1])
-  const maxTokens = parseTokenCell(totals[2])
+  const totalTokens = parseTokenCell(totals[1]!)
+  const maxTokens = parseTokenCell(totals[2]!)
   if (totalTokens === null || !maxTokens || maxTokens <= 0) return null
 
   const categories: Category[] = []
   for (const row of tableRows(lines, /^###\s*Estimated usage by category$/i) ?? []) {
-    if (/^category$/i.test(row[0])) continue
+    const name = row[0] ?? ''
+    if (/^category$/i.test(name)) continue
     const tokens = parseTokenCell(row[1] ?? '')
-    const group = classify(row[0])
-    if (tokens !== null && group) categories.push({ name: row[0], tokens, group })
+    const group = classify(name)
+    if (tokens !== null && group) categories.push({ name, tokens, group })
   }
   if (!categories.length) return null
 
@@ -142,7 +143,7 @@ function fromMarkdown(timestamp: string, contentText: string): ContextUsageRepor
     model: /\*\*Model:\*\*\s*(\S+)/.exec(text)?.[1],
     totalTokens,
     maxTokens,
-    percentage: parseFloat(totals[3]),
+    percentage: parseFloat(totals[3]!),
     categories,
     ...markdownSubTables(lines),
   }

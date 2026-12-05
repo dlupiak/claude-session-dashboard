@@ -66,8 +66,8 @@ export async function discoverSubagentFilesWithIO(io: SessionIO, sessionDir: str
   const result = new Map<string, string>()
   for (const dir of [`${sessionDir}/subagents`, `${sessionDir}/agents`]) {
     for (const entry of await io.list(dir)) {
-      const match = AGENT_FILE_PATTERN.exec(entry)
-      if (match && !result.has(match[1])) result.set(match[1], `${dir}/${entry}`)
+      const agentId = AGENT_FILE_PATTERN.exec(entry)?.[1]
+      if (agentId !== undefined && !result.has(agentId)) result.set(agentId, `${dir}/${entry}`)
     }
   }
   return result
@@ -426,7 +426,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
             if (taskMatch && toolUseId) {
               const pending = pendingTaskByToolUseId.get(String(toolUseId))
               if (pending) {
-                pending.taskId = taskMatch[1]
+                pending.taskId = taskMatch[1]!
                 taskById.set(pending.taskId, pending)
               }
             }
@@ -439,7 +439,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
           if (resultText && toolUseId) {
             const agentIdMatch = resultText.match(/agentId:\s*([\w-]+)/)
             if (agentIdMatch) {
-              agentIdByToolUseId.set(String(toolUseId), agentIdMatch[1])
+              agentIdByToolUseId.set(String(toolUseId), agentIdMatch[1]!)
             }
           }
 
@@ -852,10 +852,10 @@ export function createSubagentAccumulator(agentId: string, sessionId: string, fi
       const content = msg.message.content
       if (Array.isArray(content) && content.length >= 1) {
         const firstBlock = content[0]
-        if (firstBlock.type === 'text' && firstBlock.text) {
+        if (firstBlock?.type === 'text' && firstBlock.text) {
           const match = COMMAND_NAME_RE.exec(firstBlock.text)
           if (match) {
-            const skillName = match[1].trim()
+            const skillName = match[1]!.trim()
             if (skillName) {
               skills.push({
                 skill: skillName,
@@ -979,8 +979,8 @@ export function buildContextWindowData(
   const lookedUpLimit = getContextLimit(modelName)
   // Observed usage beyond the looked-up limit proves the larger window
   const contextLimit = maxObserved > lookedUpLimit ? LARGE_CONTEXT_LIMIT : lookedUpLimit
-  const firstRequestSize = snapshots[0].contextSize
-  const currentContextSize = snapshots[snapshots.length - 1].contextSize
+  const firstRequestSize = snapshots[0]!.contextSize
+  const currentContextSize = snapshots[snapshots.length - 1]!.contextSize
   const messagesEstimate = Math.max(0, currentContextSize - firstRequestSize)
   const freeSpace = Math.max(0, contextLimit - currentContextSize)
   const usagePercent = Math.round((currentContextSize / contextLimit) * 100)
