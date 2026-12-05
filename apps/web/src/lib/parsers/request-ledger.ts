@@ -81,7 +81,7 @@ export function buildLedger(sessions: LedgerSession[]): Ledger {
 
 // --- Per-session cache ---
 
-const RequestRecordSchema = z.object({
+export const RequestRecordSchema = z.object({
   requestId: z.string(),
   timestamp: z.string(),
   model: z.string(),
@@ -100,6 +100,10 @@ const RequestRecordSchema = z.object({
     serviceTier: z.string().optional(),
     inferenceGeo: z.string().optional(),
   }),
+  attributionSkill: z.string().optional(),
+  attributionPlugin: z.string().optional(),
+  attributionMcpServer: z.string().optional(),
+  attributionMcpTool: z.string().optional(),
 }) satisfies z.ZodType<RequestRecord>
 
 const LedgerCacheSchema = z.object({
@@ -141,7 +145,7 @@ async function parseLedgerData(s: SessionSummaryWithPath, files: number): Promis
 }
 
 /** Bump when parseLedgerData / parseDetail output changes so cached entries are re-parsed. */
-const PARSER_VERSION = 1
+const PARSER_VERSION = 2
 
 async function loadSessionData(s: SessionSummaryWithPath, fp: Fingerprint): Promise<LedgerCacheData> {
   // Tier 1: in-memory

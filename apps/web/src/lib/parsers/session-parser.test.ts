@@ -1214,6 +1214,66 @@ describe('parseSubagentSkills', () => {
       expect(result.tokensByModel['claude-haiku-4-5'].inputTokens).toBe(200)
     })
   })
+
+  describe('request attribution', () => {
+    const usage = { input_tokens: 10, output_tokens: 5 }
+
+    it('copies attribution fields onto main and subagent request records', async () => {
+      const sessionPath = createSessionJSONL([
+        ...makeSessionWithAgent('agent-attr'),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-01-01T10:02:00Z',
+          requestId: 'main-1',
+          attributionSkill: 'example-skill',
+          attributionPlugin: 'demo-plugin',
+          message: { model: 'claude-opus-5-5', usage, content: [] },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-01-01T10:03:00Z',
+          requestId: 'main-2',
+          attributionSkill: '',
+          message: { model: 'claude-opus-5-5', usage, content: [] },
+        }),
+      ])
+      createSubagentFile(sessionPath, 'agent-attr', [
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-01-01T10:04:00Z',
+          requestId: 'sub-1',
+          attributionMcpServer: 'test-mcp',
+          attributionMcpTool: 'test-tool',
+          message: { model: 'claude-haiku-4-5', usage, content: [] },
+        }),
+      ])
+      const result = await parseDetail(sessionPath, 'test-session', '/test', 'test-project')
+      const byId = new Map(result.requests.map((r) => [r.requestId, r]))
+      expect(byId.get('main-1')).toMatchObject({ attributionSkill: 'example-skill', attributionPlugin: 'demo-plugin' })
+      expect(byId.get('main-1')).not.toHaveProperty('attributionMcpServer')
+      expect(byId.get('main-2')).not.toHaveProperty('attributionSkill')
+      expect(byId.get('sub-1')).toMatchObject({
+        source: 'subagent',
+        attributionMcpServer: 'test-mcp',
+        attributionMcpTool: 'test-tool',
+      })
+    })
+
+    it('fills attribution from a later line of the same request', async () => {
+      const line = (extra: object): string =>
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-01-01T10:02:00Z',
+          requestId: 'req-x',
+          message: { model: 'claude-opus-5-5', usage, content: [] },
+          ...extra,
+        })
+      const sessionPath = createSessionJSONL([line({}), line({ attributionSkill: 'example-skill' })])
+      const result = await parseDetail(sessionPath, 'test-session', '/test', 'test-project')
+      expect(result.requests).toHaveLength(1)
+      expect(result.requests[0].attributionSkill).toBe('example-skill')
+    })
+  })
 })
 
 describe('current Claude Code format compatibility', () => {
