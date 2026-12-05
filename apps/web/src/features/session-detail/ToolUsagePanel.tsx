@@ -32,7 +32,7 @@ export function ToolUsagePanel({
             </span>
             <div className="flex-1">
               <div
-                className="h-4 rounded bg-brand-500/20"
+                className="flex h-4 items-center rounded bg-brand-500/20"
                 style={{ width: `${(count / maxCount) * 100}%` }}
               >
                 <span className="px-1.5 text-xs text-brand-300">{count}</span>
