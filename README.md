@@ -151,11 +151,11 @@ The repo also ships a Claude Code mod that shows the current session inside Clau
 | `/timeline [session-id\|last]` | Gantt-style timeline of the main agent and every subagent dispatch: start/end, duration, tokens, status. Zoom (all / last 10 min) and pick an agent for its details. |
 | `/session-stats [session-id\|last]` | Context fill (input / output / cache read / cache write), estimated cost so far, model mix and top tools. |
 
-With no argument both commands show the current session and update live as it grows; `last` is the most recent other session in the same project. Both are user commands only: the mod registers no tool Claude can call.
+With no argument both commands show the current session and update live as it grows; `last` is the most recent other session in the same project. Past sessions are read once and don't update live. Both are user commands only: the mod registers no tool Claude can call.
 
 The desktop app and VS Code draw the timeline as an SVG chart; the terminal draws block-character bars and a table. Pricing and subscription tier come from `~/.claude-dashboard/settings.json`, the same file the web dashboard's Settings page writes.
 
-**Security and privacy.** Claude Code mods are not sandboxed: they run with your user's permissions. This mod is strictly read-only. It only reads files under `~/.claude/projects/` and `~/.claude-dashboard/settings.json`; it writes no files, makes no network requests, starts no processes and sends no telemetry. The only thing it stores is your last zoom level, in Claude Code's plugin store.
+**Security and privacy.** Claude Code mods are not sandboxed: they run with your user's permissions. This mod is strictly read-only. It only reads session transcripts in Claude Code's projects directory (`~/.claude/projects/`, or wherever the current session's transcript lives) and `~/.claude-dashboard/settings.json`; it writes no files, makes no network requests, starts no processes and sends no telemetry. The only thing it stores is your last zoom level, in Claude Code's plugin store.
 
 ## CLI Options
 
