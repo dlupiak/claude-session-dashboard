@@ -8,7 +8,13 @@ import {
   YAxis,
   Tooltip,
 } from 'recharts'
-import type { ContextWindowData, RequestRecord, TokenUsage } from '@/lib/parsers/types'
+import type {
+  ContextUsageItem,
+  ContextUsageReport,
+  ContextWindowData,
+  RequestRecord,
+  TokenUsage,
+} from '@/lib/parsers/types'
 import { formatDateTime, formatTokenCount } from '@/lib/utils/format'
 import { countByEffort } from './effort'
 
@@ -60,76 +66,86 @@ export function ContextWindowPanel({ contextWindow, tokens, requests = [] }: Pro
           {shortModel}
         </span>
       </div>
-      <div className="mt-1 flex items-baseline gap-1">
-        <span className="text-2xl font-bold text-gray-100">
-          {formatTokenCount(currentContextSize)}
-        </span>
-        <span className="text-sm text-gray-500">
-          / {formatTokenCount(contextLimit)}
-        </span>
-        <span className="text-sm text-gray-400">
-          ({usagePercent}%)
-        </span>
-      </div>
-      <p className="text-[10px] text-gray-500">~estimated from token usage</p>
+      {contextWindow.reported ? (
+        <ReportedBreakdown
+          report={contextWindow.reported}
+          latestEstimate={snapshots.length > 0 ? currentContextSize : undefined}
+        />
+      ) : (
+        <>
+        <div className="mt-1 flex items-baseline gap-1">
+          <span className="text-2xl font-bold text-gray-100">
+            {formatTokenCount(currentContextSize)}
+          </span>
+          <span className="text-sm text-gray-500">
+            / {formatTokenCount(contextLimit)}
+          </span>
+          <span className="text-sm text-gray-400">
+            ({usagePercent}%)
+          </span>
+        </div>
+        <p className="text-[10px] text-gray-500">~estimated from token usage</p>
 
-      {/* Usage bar */}
-      <div className="mt-3 flex h-3 overflow-hidden rounded-full bg-gray-800">
-        <div
-          className="bg-purple-500"
-          style={{ width: `${systemPct}%` }}
-          title={`First request: ~${formatTokenCount(firstRequestSize)}`}
-        />
-        <div
-          className="bg-brand-500"
-          style={{ width: `${messagesPct}%` }}
-          title={`Messages: ~${formatTokenCount(messagesEstimate)}`}
-        />
-        {freePct > 0 && (
-          <div className="bg-gray-700" style={{ width: `${freePct}%` }} />
-        )}
-      </div>
+        {/* Usage bar */}
+        <div className="mt-3 flex h-3 overflow-hidden rounded-full bg-gray-800">
+          <div
+            className="bg-purple-500"
+            style={{ width: `${systemPct}%` }}
+            title={`First request: ~${formatTokenCount(firstRequestSize)}`}
+          />
+          <div
+            className="bg-brand-500"
+            style={{ width: `${messagesPct}%` }}
+            title={`Messages: ~${formatTokenCount(messagesEstimate)}`}
+          />
+          {freePct > 0 && (
+            <div className="bg-gray-700" style={{ width: `${freePct}%` }} />
+          )}
+        </div>
 
-      {/* Legend */}
-      <div className="mt-1 flex gap-3 text-[10px] text-gray-500">
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-2 w-2 rounded-sm bg-purple-500" />
-          system
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-2 w-2 rounded-sm bg-brand-500" />
-          messages
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-2 w-2 rounded-sm bg-gray-700" />
-          free
-        </span>
-      </div>
+        {/* Legend */}
+        <div className="mt-1 flex gap-3 text-[10px] text-gray-500">
+          <span className="flex items-center gap-1">
+            <span className="inline-block h-2 w-2 rounded-sm bg-purple-500" />
+            system
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="inline-block h-2 w-2 rounded-sm bg-brand-500" />
+            messages
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="inline-block h-2 w-2 rounded-sm bg-gray-700" />
+            free
+          </span>
+        </div>
 
-      {/* Category breakdown */}
-      <div className="mt-3 space-y-1.5">
-        <CategoryRow
-          label="First request"
-          title="System prompt, tools and the first user message"
-          value={firstRequestSize}
-          total={contextLimit}
-          color="bg-purple-500"
-          prefix="~"
-        />
-        <CategoryRow
-          label="Messages"
-          value={messagesEstimate}
-          total={contextLimit}
-          color="bg-brand-500"
-          prefix="~"
-        />
-        <CategoryRow
-          label="Free space"
-          value={freeSpace}
-          total={contextLimit}
-          color="bg-gray-600"
-        />
-      </div>
+        {/* Category breakdown */}
+        <div className="mt-3 space-y-1.5">
+          <CategoryRow
+            label="First request"
+            title="System prompt, tools and the first user message"
+            value={firstRequestSize}
+            total={contextLimit}
+            color="bg-purple-500"
+            prefix="~"
+          />
+          <CategoryRow
+            label="Messages"
+            value={messagesEstimate}
+            total={contextLimit}
+            color="bg-brand-500"
+            prefix="~"
+          />
+          <CategoryRow
+            label="Free space"
+            value={freeSpace}
+            total={contextLimit}
+            color="bg-gray-600"
+          />
+        </div>
+
+        </>
+      )}
 
       {/* Sparkline */}
       {chartData.length > 1 && (
@@ -230,6 +246,119 @@ export function ContextWindowPanel({ contextWindow, tokens, requests = [] }: Pro
       </button>
 
       {showTokenDetails && <TokenBreakdown tokens={tokens} requests={requests} />}
+    </div>
+  )
+}
+
+const USED_COLORS = [
+  'bg-purple-500',
+  'bg-sky-500',
+  'bg-amber-500',
+  'bg-emerald-500',
+  'bg-pink-500',
+  'bg-teal-500',
+  'bg-indigo-500',
+  'bg-brand-500',
+]
+const GROUP_COLORS = { free: 'bg-gray-700', buffer: 'bg-gray-600' } as const
+
+function ReportedBreakdown({
+  report,
+  latestEstimate,
+}: {
+  report: ContextUsageReport
+  latestEstimate?: number
+}) {
+  const { categories, maxTokens } = report
+  const used = categories.filter((c) => c.group === 'used')
+  const rows = [
+    ...used.map((c, i) => ({ ...c, color: USED_COLORS[i % USED_COLORS.length] })),
+    ...categories
+      .filter((c) => c.group === 'free' || c.group === 'buffer')
+      .map((c) => ({ ...c, color: GROUP_COLORS[c.group as 'free' | 'buffer'] })),
+  ]
+  const deferred = categories.filter((c) => c.group === 'deferred')
+
+  return (
+    <>
+      <div className="mt-1 flex items-baseline gap-1">
+        <span className="text-2xl font-bold text-gray-100">{formatTokenCount(report.totalTokens)}</span>
+        <span className="text-sm text-gray-500">/ {formatTokenCount(maxTokens)}</span>
+        <span className="text-sm text-gray-400">({report.percentage}%)</span>
+      </div>
+      <p className="text-[10px] text-gray-500">
+        from /context at {formatDateTime(report.timestamp)} · context may have grown since
+      </p>
+
+      <div className="mt-3 flex h-3 overflow-hidden rounded-full bg-gray-800">
+        {rows.map((r) => (
+          <div
+            key={r.name}
+            className={r.color}
+            style={{ width: `${(r.tokens / maxTokens) * 100}%` }}
+            title={`${r.name}: ${formatTokenCount(r.tokens)}`}
+          />
+        ))}
+      </div>
+
+      <div className="mt-3 space-y-1.5">
+        {rows.map((r) => (
+          <CategoryRow key={r.name} label={r.name} value={r.tokens} total={maxTokens} color={r.color} />
+        ))}
+      </div>
+
+      {deferred.length > 0 && (
+        <p className="mt-2 text-[10px] text-gray-500">
+          Deferred (not loaded):{' '}
+          {deferred
+            .map((c) => `${c.name.replace(/\s*\(deferred\)$/i, '')} ${formatTokenCount(c.tokens)}`)
+            .join(' · ')}
+        </p>
+      )}
+
+      {(report.memoryFiles || report.skills) && (
+        <div className="mt-2 space-y-1">
+          {report.memoryFiles && <CollapsibleList title="Memory files" items={report.memoryFiles} />}
+          {report.skills && <CollapsibleList title="Skills" items={report.skills} />}
+        </div>
+      )}
+
+      {latestEstimate !== undefined && (
+        <p className="mt-2 text-[10px] text-gray-500">
+          Latest estimate ~{formatTokenCount(latestEstimate)}
+        </p>
+      )}
+    </>
+  )
+}
+
+function CollapsibleList({ title, items }: { title: string; items: ContextUsageItem[] }) {
+  const [open, setOpen] = useState(false)
+  const top = [...items].sort((a, b) => b.tokens - a.tokens).slice(0, 10)
+  return (
+    <div>
+      <button
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="flex items-center gap-1 text-xs text-gray-400 hover:text-gray-300 transition-colors"
+      >
+        <span className="text-[10px]">{open ? '\u25BE' : '\u25B8'}</span>
+        {title} ({items.length})
+      </button>
+      {open && (
+        <ul className="mt-1 space-y-0.5 pl-3">
+          {top.map((item, i) => (
+            <li key={`${item.label}-${i}`} className="flex items-center justify-between gap-2">
+              <span className="truncate text-[10px] text-gray-400" title={item.label}>
+                {item.label}
+              </span>
+              <span className="shrink-0 text-[10px] font-mono text-gray-300">
+                {formatTokenCount(item.tokens)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
