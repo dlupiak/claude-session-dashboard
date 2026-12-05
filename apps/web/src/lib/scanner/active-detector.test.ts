@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('node:fs', () => ({
   promises: {
     stat: vi.fn(),
+    // No process registry here: these tests cover the mtime + session-dir fallback.
+    readdir: vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))),
   },
 }))
 

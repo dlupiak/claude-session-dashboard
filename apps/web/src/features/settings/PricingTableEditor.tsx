@@ -1,4 +1,10 @@
-import { DEFAULT_PRICING, type ModelPricing, type ModelPricingOverride } from './settings.types'
+import { getMergedPricing } from '@/features/cost-estimation/cost-calculator'
+import {
+  DEFAULT_PRICING,
+  DEFAULT_SETTINGS,
+  type ModelPricing,
+  type ModelPricingOverride,
+} from './settings.types'
 
 interface PricingTableEditorProps {
   overrides: Record<string, ModelPricingOverride>
@@ -10,6 +16,9 @@ const PRICE_FIELDS = [
   { key: 'outputPerMTok' as const, label: 'Output' },
   { key: 'cacheReadPerMTok' as const, label: 'Cache Read' },
   { key: 'cacheWritePerMTok' as const, label: 'Cache Write' },
+  { key: 'cacheWrite1hPerMTok' as const, label: '1h Cache Write' },
+  { key: 'fastInputPerMTok' as const, label: 'Fast Input' },
+  { key: 'fastOutputPerMTok' as const, label: 'Fast Output' },
 ]
 
 export function PricingTableEditor({ overrides, onChange }: PricingTableEditorProps) {
@@ -32,16 +41,17 @@ export function PricingTableEditor({ overrides, onChange }: PricingTableEditorPr
           outputPerMTok: defaultModel.outputPerMTok,
           cacheReadPerMTok: defaultModel.cacheReadPerMTok,
           cacheWritePerMTok: defaultModel.cacheWritePerMTok,
+          cacheWrite1hPerMTok: defaultModel.cacheWrite1hPerMTok,
+          fastInputPerMTok: defaultModel.fastInputPerMTok,
+          fastOutputPerMTok: defaultModel.fastOutputPerMTok,
         }
 
     currentOverride[field] = numValue
 
     // Check if all values match defaults -- if so, remove the override
-    const isDefault =
-      currentOverride.inputPerMTok === defaultModel.inputPerMTok &&
-      currentOverride.outputPerMTok === defaultModel.outputPerMTok &&
-      currentOverride.cacheReadPerMTok === defaultModel.cacheReadPerMTok &&
-      currentOverride.cacheWritePerMTok === defaultModel.cacheWritePerMTok
+    const isDefault = PRICE_FIELDS.every(
+      ({ key }) => (currentOverride[key] ?? defaultModel[key]) === defaultModel[key],
+    )
 
     const next = { ...overrides }
     if (isDefault) {
@@ -53,20 +63,18 @@ export function PricingTableEditor({ overrides, onChange }: PricingTableEditorPr
     onChange(next)
   }
 
+  const merged = getMergedPricing({ ...DEFAULT_SETTINGS, pricingOverrides: overrides })
+
   function getEffectiveValue(
     model: ModelPricing,
     field: keyof ModelPricingOverride,
-  ): number {
-    const override = overrides[model.modelId]
-    return override ? override[field] : model[field]
+  ): number | undefined {
+    // Same merge the calculator uses, so derived rates of older saved overrides display as priced
+    return merged[model.modelId]?.[field] ?? model[field]
   }
 
-  function isOverridden(modelId: string, field: keyof ModelPricingOverride): boolean {
-    const override = overrides[modelId]
-    if (!override) return false
-    const defaultModel = DEFAULT_PRICING.find((m) => m.modelId === modelId)
-    if (!defaultModel) return false
-    return override[field] !== defaultModel[field]
+  function isOverridden(model: ModelPricing, field: keyof ModelPricingOverride): boolean {
+    return getEffectiveValue(model, field) !== model[field]
   }
 
   return (
@@ -90,13 +98,21 @@ export function PricingTableEditor({ overrides, onChange }: PricingTableEditorPr
               </td>
               {PRICE_FIELDS.map((f) => {
                 const value = getEffectiveValue(model, f.key)
-                const changed = isOverridden(model.modelId, f.key)
+                const changed = isOverridden(model, f.key)
+                if (value === undefined) {
+                  return (
+                    <td key={f.key} className="px-1 py-1.5 text-right font-mono text-gray-600">
+                      —
+                    </td>
+                  )
+                }
                 return (
                   <td key={f.key} className="px-1 py-1.5">
                     <input
                       type="number"
                       step="0.01"
                       min="0"
+                      aria-label={`${model.displayName} ${f.label.toLowerCase()} price`}
                       value={value}
                       onChange={(e) =>
                         handleCellChange(model.modelId, f.key, e.target.value)

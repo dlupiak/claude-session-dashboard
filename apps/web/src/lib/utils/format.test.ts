@@ -146,8 +146,14 @@ describe('formatTokenCount', () => {
     expect(formatTokenCount(10_000_000)).toBe('10.0M')
   })
 
-  it('handles very large token counts', () => {
-    expect(formatTokenCount(1_000_000_000)).toBe('1000.0M')
+  it('formats billions with one decimal and B suffix', () => {
+    expect(formatTokenCount(1_000_000_000)).toBe('1.0B')
+    expect(formatTokenCount(2_200_000_000)).toBe('2.2B')
+    expect(formatTokenCount(3_785_100_000)).toBe('3.8B')
+  })
+
+  it('keeps values just below one billion in M', () => {
+    expect(formatTokenCount(999_999_999)).toBe('1000.0M')
   })
 })
 

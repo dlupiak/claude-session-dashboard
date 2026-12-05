@@ -7,10 +7,13 @@ import { SessionFilters } from './SessionFilters'
 import { PaginationControls } from './PaginationControls'
 import { usePageSizePreference } from './usePageSizePreference'
 import { Route } from '@/routes/_dashboard/sessions/index'
+import { pickTimeRange } from '@/lib/filters/time-range'
 
 export function SessionList() {
   const navigate = useNavigate()
-  const { page, pageSize, search, status, project, sort, sortDir } = Route.useSearch()
+  const { page, pageSize, search, status, project, sort, sortDir, range, from, to, hideEmpty } =
+    Route.useSearch()
+  const timeRange = pickTimeRange({ range, from, to })
   const { storedPageSize, setPageSize } = usePageSizePreference()
   const hasAppliedStoredPreference = useRef(false)
 
@@ -33,7 +36,17 @@ export function SessionList() {
   }, [storedPageSize, pageSize, navigate])
 
   const { data: paginatedData, isLoading } = useQuery(
-    paginatedSessionListQuery({ page, pageSize, search, status, project, sort, sortDir }),
+    paginatedSessionListQuery({
+      page,
+      pageSize,
+      search,
+      status,
+      project,
+      sort,
+      sortDir,
+      ...timeRange,
+      hideEmpty: hideEmpty ?? false,
+    }),
   )
   const { data: activeSessions = [] } = useQuery(activeSessionsQuery)
 
@@ -87,7 +100,12 @@ export function SessionList() {
       <div className="mt-4 space-y-2">
         {mergedSessions.length === 0 ? (
           <div className="py-12 text-center text-sm text-gray-500">
-            {totalCount === 0 && !search && status === 'all' && !project
+            {totalCount === 0 &&
+            !search &&
+            status === 'all' &&
+            !project &&
+            Object.keys(timeRange).length === 0 &&
+            !hideEmpty
               ? 'No sessions found in ~/.claude'
               : 'No sessions match your filters'}
           </div>

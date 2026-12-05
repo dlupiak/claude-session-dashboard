@@ -1,328 +1,161 @@
 import { describe, it, expect } from 'vitest'
-import type { SessionSummary } from '@/lib/parsers/types'
+import type { ResolvedTimeRange } from '@/lib/filters/time-range'
+import { buildLedger } from '@/lib/parsers/request-ledger'
+import type { LedgerSession } from '@/lib/parsers/request-ledger'
+import { ledgerSession, local, msg, req } from '@/test/ledger-fixtures'
 import { aggregateProjectAnalytics } from './project-analytics.api'
 
-describe('project-analytics', () => {
-  const createMockSession = (
-    overrides: Partial<SessionSummary> = {},
-  ): SessionSummary => ({
-    sessionId: `session-${Math.random()}`,
-    projectPath: '/path/to/project',
-    projectName: 'test-project',
-    branch: 'main',
-    cwd: '/path/to/project',
-    startedAt: '2026-01-01T10:00:00Z',
-    lastActiveAt: '2026-01-01T11:00:00Z',
-    durationMs: 3600000,
-    messageCount: 10,
-    userMessageCount: 5,
-    assistantMessageCount: 5,
-    isActive: false,
-    toolCallCount: 0,
-    model: 'claude-opus-4-6',
-    version: '1.0.0',
-    fileSizeBytes: 1024,
-    isInteractive: true,
-    ...overrides,
+const H = 3_600_000
+
+function session(id: string, projectPath: string, start: string, end: string, o: Partial<LedgerSession> = {}) {
+  return ledgerSession(id, start, end, { projectPath, projectName: projectPath.slice(1), ...o })
+}
+
+function run(sessions: LedgerSession[], range: ResolvedTimeRange | null = null) {
+  return aggregateProjectAnalytics(buildLedger(sessions), range)
+}
+
+describe('aggregateProjectAnalytics', () => {
+  it('handles no sessions', () => {
+    expect(run([]).projects).toEqual([])
   })
 
-  describe('aggregateProjectAnalytics', () => {
-    it('should group sessions by projectPath correctly', () => {
-      const sessions = [
-        createMockSession({ projectPath: '/project-a', projectName: 'project-a' }),
-        createMockSession({ projectPath: '/project-b', projectName: 'project-b' }),
-        createMockSession({ projectPath: '/project-a', projectName: 'project-a' }),
-      ]
+  it('groups sessions by project and counts active ones', () => {
+    const r = run([
+      session('1', '/a', local(2026, 1, 1), local(2026, 1, 1, 1), { isActive: true }),
+      session('2', '/a', local(2026, 1, 2), local(2026, 1, 2, 1)),
+      session('3', '/b', local(2026, 1, 3), local(2026, 1, 3, 1)),
+    ])
+    const a = r.projects.find((p) => p.projectPath === '/a')!
+    expect(a).toMatchObject({ totalSessions: 2, activeSessions: 1 })
+    expect(r.projects.find((p) => p.projectPath === '/b')?.totalSessions).toBe(1)
+  })
 
-      const result = aggregateProjectAnalytics(sessions)
+  it('sums owned messages and clipped durations, and finds first/last timestamps', () => {
+    const s1 = session('1', '/a', local(2026, 1, 1, 10), local(2026, 1, 1, 11), {
+      messages: [msg('m1', local(2026, 1, 1, 10, 5)), msg('m2', local(2026, 1, 1, 10, 6))],
+    })
+    const s2 = session('2', '/a', local(2026, 1, 3, 10), local(2026, 1, 3, 13), {
+      messages: [msg('m3', local(2026, 1, 3, 10, 5))],
+    })
+    const [p] = run([s1, s2]).projects
+    expect(p.totalMessages).toBe(3)
+    expect(p.totalDurationMs).toBe(4 * H)
+    expect(p.firstSessionAt).toBe(s1.startedAt)
+    expect(p.lastSessionAt).toBe(s2.lastActiveAt)
+    expect(p.projectName).toBe('a')
+  })
 
-      expect(result.projects).toHaveLength(2)
-      const projectA = result.projects.find((p) => p.projectPath === '/project-a')
-      const projectB = result.projects.find((p) => p.projectPath === '/project-b')
+  it('sums output tokens (main and subagent) and breaks usage down by model', () => {
+    const s = session('1', '/a', local(2026, 1, 1, 10), local(2026, 1, 1, 11), {
+      requests: [
+        req('r1', local(2026, 1, 1, 10, 1), 10, 100),
+        req('r2', local(2026, 1, 1, 10, 2), 20, 200, { model: 'haiku', source: 'subagent', agentId: 'x' }),
+        req('r3', local(2026, 1, 1, 10, 3), 5, 50),
+      ],
+    })
+    const [p] = run([s]).projects
+    expect(p.outputTokens).toBe(350)
+    expect(p.tokensByModel.opus).toMatchObject({ inputTokens: 15, outputTokens: 150 })
+    expect(p.tokensByModel.haiku).toMatchObject({ inputTokens: 20, outputTokens: 200 })
+  })
 
-      expect(projectA?.totalSessions).toBe(2)
-      expect(projectB?.totalSessions).toBe(1)
+  it('sorts projects by most recent activity first', () => {
+    const r = run([
+      session('1', '/a', local(2026, 1, 1), local(2026, 1, 1, 1)),
+      session('2', '/b', local(2026, 1, 3), local(2026, 1, 3, 1)),
+      session('3', '/c', local(2026, 1, 2), local(2026, 1, 2, 1)),
+    ])
+    expect(r.projects.map((p) => p.projectPath)).toEqual(['/b', '/c', '/a'])
+  })
+
+  it('has zeroed tokens for a project with no requests', () => {
+    const [p] = run([session('1', '/a', local(2026, 1, 1), local(2026, 1, 1, 1))]).projects
+    expect(p.outputTokens).toBe(0)
+    expect(p.tokensByModel).toEqual({})
+  })
+
+  describe('forked sessions sharing request ids', () => {
+    const shared = [
+      req('main-1', local(2026, 3, 1, 10), 10, 100),
+      req('sub-1', local(2026, 3, 1, 10, 1), 20, 200, { source: 'subagent', agentId: 'a1' }),
+    ]
+    const parent = session('parent', '/a', local(2026, 3, 1, 9), local(2026, 3, 1, 11), { requests: shared })
+    const fork = session('fork', '/b', local(2026, 3, 2, 9), local(2026, 3, 2, 11), {
+      requests: [...shared, req('fork-own', local(2026, 3, 2, 10), 1, 7)],
     })
 
-    it('should count active sessions correctly', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          isActive: true,
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          isActive: true,
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          isActive: false,
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0].activeSessions).toBe(2)
-      expect(result.projects[0].totalSessions).toBe(3)
+    it('counts shared output once (including subagent) and attributes it to the earlier session project', () => {
+      const r = run([parent, fork])
+      const a = r.projects.find((p) => p.projectPath === '/a')!
+      const b = r.projects.find((p) => p.projectPath === '/b')!
+      expect(a.outputTokens).toBe(300)
+      expect(b.outputTokens).toBe(7)
+      expect(a.outputTokens + b.outputTokens).toBe(307)
     })
 
-    it('should sum messages correctly', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          messageCount: 10,
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          messageCount: 20,
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          messageCount: 30,
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0].totalMessages).toBe(60)
+    it('counts shared output once within the same project', () => {
+      const sameProjectFork = { ...fork, projectPath: '/a', projectName: 'a' }
+      const [p] = run([parent, sameProjectFork]).projects
+      expect(p.outputTokens).toBe(307)
+      expect(p.tokensByModel.opus.apiCalls).toBe(3)
     })
 
-    it('should sum duration correctly', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          durationMs: 1000,
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          durationMs: 2000,
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          durationMs: 3000,
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0].totalDurationMs).toBe(6000)
+    it('counts copied messages once', () => {
+      const m = msg('shared-u', local(2026, 3, 1, 10, 30))
+      const [p] = run([
+        { ...parent, messages: [m] },
+        { ...fork, projectPath: '/a', messages: [m, msg('own-u', local(2026, 3, 2, 10, 30))] },
+      ]).projects
+      expect(p.totalMessages).toBe(2)
     })
+  })
 
-    it('should sum output tokens correctly', () => {
-      const sessions = [
-        createMockSession({ projectPath: '/project-a', projectName: 'project-a', outputTokens: 1500 }),
-        createMockSession({ projectPath: '/project-a', projectName: 'project-a', outputTokens: 2500 }),
-        createMockSession({ projectPath: '/project-a', projectName: 'project-a', outputTokens: undefined }),
-      ]
+  describe('with range', () => {
+    const range: ResolvedTimeRange = {
+      startMs: new Date(2026, 2, 10).getTime(),
+      endMs: new Date(2026, 2, 12).getTime(),
+      startDay: '2026-03-10',
+      endDay: '2026-03-12',
+    }
 
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0].outputTokens).toBe(4000)
-    })
-
-    it('should find first session timestamp correctly', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          startedAt: '2026-01-03T00:00:00Z',
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          startedAt: '2026-01-01T00:00:00Z', // Earliest
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          startedAt: '2026-01-02T00:00:00Z',
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0].firstSessionAt).toBe('2026-01-01T00:00:00Z')
-    })
-
-    it('should find last session timestamp correctly', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          lastActiveAt: '2026-01-01T00:00:00Z',
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          lastActiveAt: '2026-01-03T00:00:00Z', // Latest
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          lastActiveAt: '2026-01-02T00:00:00Z',
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0].lastSessionAt).toBe('2026-01-03T00:00:00Z')
-    })
-
-    it('should sort projects by most recent activity first', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          lastActiveAt: '2026-01-01T00:00:00Z',
-        }),
-        createMockSession({
-          projectPath: '/project-b',
-          projectName: 'project-b',
-          lastActiveAt: '2026-01-03T00:00:00Z', // Most recent
-        }),
-        createMockSession({
-          projectPath: '/project-c',
-          projectName: 'project-c',
-          lastActiveAt: '2026-01-02T00:00:00Z',
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(3)
-      expect(result.projects[0].projectPath).toBe('/project-b')
-      expect(result.projects[1].projectPath).toBe('/project-c')
-      expect(result.projects[2].projectPath).toBe('/project-a')
-    })
-
-    it('should use projectName from first session in group', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'ProjectA',
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'ProjectA', // Same name
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0].projectName).toBe('ProjectA')
-    })
-
-    it('should handle no sessions', () => {
-      const result = aggregateProjectAnalytics([])
-
-      expect(result.projects).toHaveLength(0)
-    })
-
-    it('should handle single project with single session', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          messageCount: 10,
-          durationMs: 1000,
-          isActive: true,
-          startedAt: '2026-01-01T00:00:00Z',
-          lastActiveAt: '2026-01-01T01:00:00Z',
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0]).toEqual({
-        projectPath: '/project-a',
-        projectName: 'project-a',
-        totalSessions: 1,
-        activeSessions: 1,
-        totalMessages: 10,
-        outputTokens: 0,
-        totalDurationMs: 1000,
-        firstSessionAt: '2026-01-01T00:00:00Z',
-        lastSessionAt: '2026-01-01T01:00:00Z',
+    it('counts only in-range requests/messages and drops non-overlapping sessions/projects', () => {
+      const inRange = session('in', '/a', local(2026, 3, 10, 10), local(2026, 3, 10, 11), {
+        requests: [req('a', local(2026, 3, 10, 10, 5), 1, 100)],
+        messages: [msg('m', local(2026, 3, 10, 10, 5))],
       })
+      const outOfRange = session('out', '/a', local(2026, 2, 1, 10), local(2026, 2, 1, 11), {
+        requests: [req('b', local(2026, 2, 1, 10, 5), 1, 9000)],
+        messages: [msg('n', local(2026, 2, 1, 10, 5))],
+      })
+      const otherProject = session('other', '/b', local(2026, 2, 1, 10), local(2026, 2, 1, 11))
+      const r = run([inRange, outOfRange, otherProject], range)
+      expect(r.projects.map((p) => p.projectPath)).toEqual(['/a'])
+      expect(r.projects[0]).toMatchObject({ totalSessions: 1, totalMessages: 1, outputTokens: 100 })
     })
 
-    it('should aggregate multiple projects correctly', () => {
-      const sessions = [
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          messageCount: 10,
-          durationMs: 1000,
-          isActive: true,
-          startedAt: '2026-01-01T00:00:00Z',
-          lastActiveAt: '2026-01-02T00:00:00Z',
-        }),
-        createMockSession({
-          projectPath: '/project-a',
-          projectName: 'project-a',
-          messageCount: 20,
-          durationMs: 2000,
-          isActive: false,
-          startedAt: '2026-01-02T00:00:00Z',
-          lastActiveAt: '2026-01-03T00:00:00Z',
-        }),
-        createMockSession({
-          projectPath: '/project-b',
-          projectName: 'project-b',
-          messageCount: 5,
-          durationMs: 500,
-          isActive: true,
-          startedAt: '2026-01-04T00:00:00Z',
-          lastActiveAt: '2026-01-05T00:00:00Z',
-        }),
-      ]
-
-      const result = aggregateProjectAnalytics(sessions)
-
-      expect(result.projects).toHaveLength(2)
-
-      // project-b should be first (most recent)
-      expect(result.projects[0]).toEqual({
-        projectPath: '/project-b',
-        projectName: 'project-b',
-        totalSessions: 1,
-        activeSessions: 1,
-        totalMessages: 5,
-        outputTokens: 0,
-        totalDurationMs: 500,
-        firstSessionAt: '2026-01-04T00:00:00Z',
-        lastSessionAt: '2026-01-05T00:00:00Z',
+    it('excludes out-of-range requests of a session that overlaps the range', () => {
+      const s = session('s', '/a', local(2026, 3, 9, 20), local(2026, 3, 10, 2), {
+        requests: [req('before', local(2026, 3, 9, 21), 1, 500), req('after', local(2026, 3, 10, 1), 1, 5)],
+        messages: [msg('m1', local(2026, 3, 9, 21)), msg('m2', local(2026, 3, 10, 1))],
       })
+      const [p] = run([s], range).projects
+      expect(p.outputTokens).toBe(5)
+      expect(p.totalMessages).toBe(1)
+      expect(p.totalSessions).toBe(1)
+    })
 
-      // project-a should be second
-      expect(result.projects[1]).toEqual({
-        projectPath: '/project-a',
-        projectName: 'project-a',
-        totalSessions: 2,
-        activeSessions: 1,
-        totalMessages: 30,
-        outputTokens: 0,
-        totalDurationMs: 3000,
-        firstSessionAt: '2026-01-01T00:00:00Z',
-        lastSessionAt: '2026-01-03T00:00:00Z',
-      })
+    it('clips totalDurationMs for a session that started before the range', () => {
+      // 2026-03-09 22:00 -> 2026-03-10 03:00: 5h total, 3h inside
+      const s = session('s', '/a', local(2026, 3, 9, 22), local(2026, 3, 10, 3))
+      const [p] = run([s], range).projects
+      expect(p.totalDurationMs).toBe(3 * H)
+    })
+
+    it('with null range matches the default', () => {
+      const s = session('s', '/a', local(2026, 3, 10, 22), local(2026, 3, 10, 23))
+      const l = buildLedger([s])
+      expect(aggregateProjectAnalytics(l, null)).toEqual(aggregateProjectAnalytics(l))
     })
   })
 })
