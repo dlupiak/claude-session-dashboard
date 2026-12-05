@@ -1214,6 +1214,66 @@ describe('parseSubagentSkills', () => {
       expect(result.tokensByModel['claude-haiku-4-5'].inputTokens).toBe(200)
     })
   })
+
+  describe('request attribution', () => {
+    const usage = { input_tokens: 10, output_tokens: 5 }
+
+    it('copies attribution fields onto main and subagent request records', async () => {
+      const sessionPath = createSessionJSONL([
+        ...makeSessionWithAgent('agent-attr'),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-01-01T10:02:00Z',
+          requestId: 'main-1',
+          attributionSkill: 'example-skill',
+          attributionPlugin: 'demo-plugin',
+          message: { model: 'claude-opus-5-5', usage, content: [] },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-01-01T10:03:00Z',
+          requestId: 'main-2',
+          attributionSkill: '',
+          message: { model: 'claude-opus-5-5', usage, content: [] },
+        }),
+      ])
+      createSubagentFile(sessionPath, 'agent-attr', [
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-01-01T10:04:00Z',
+          requestId: 'sub-1',
+          attributionMcpServer: 'test-mcp',
+          attributionMcpTool: 'test-tool',
+          message: { model: 'claude-haiku-4-5', usage, content: [] },
+        }),
+      ])
+      const result = await parseDetail(sessionPath, 'test-session', '/test', 'test-project')
+      const byId = new Map(result.requests.map((r) => [r.requestId, r]))
+      expect(byId.get('main-1')).toMatchObject({ attributionSkill: 'example-skill', attributionPlugin: 'demo-plugin' })
+      expect(byId.get('main-1')).not.toHaveProperty('attributionMcpServer')
+      expect(byId.get('main-2')).not.toHaveProperty('attributionSkill')
+      expect(byId.get('sub-1')).toMatchObject({
+        source: 'subagent',
+        attributionMcpServer: 'test-mcp',
+        attributionMcpTool: 'test-tool',
+      })
+    })
+
+    it('fills attribution from a later line of the same request', async () => {
+      const line = (extra: object): string =>
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-01-01T10:02:00Z',
+          requestId: 'req-x',
+          message: { model: 'claude-opus-5-5', usage, content: [] },
+          ...extra,
+        })
+      const sessionPath = createSessionJSONL([line({}), line({ attributionSkill: 'example-skill' })])
+      const result = await parseDetail(sessionPath, 'test-session', '/test', 'test-project')
+      expect(result.requests).toHaveLength(1)
+      expect(result.requests[0].attributionSkill).toBe('example-skill')
+    })
+  })
 })
 
 describe('current Claude Code format compatibility', () => {
@@ -1475,5 +1535,179 @@ describe('current Claude Code format compatibility', () => {
       expect(cw?.modelName).toBe('claude-opus-5-5')
       expect(cw?.contextLimit).toBe(1_000_000)
     })
+  })
+})
+
+describe('request records (audit item 1)', () => {
+  let tempDir: string
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-request-records-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  const MODEL = 'claude-opus-5-5'
+
+  function writeSession(lines: object[]): string {
+    const filePath = path.join(tempDir, `session-${Math.random().toString(36).slice(2)}.jsonl`)
+    fs.writeFileSync(filePath, lines.map((l) => JSON.stringify(l)).join('\n'), 'utf-8')
+    return filePath
+  }
+
+  function writeSubagent(sessionPath: string, agentId: string, lines: object[]): void {
+    const dir = path.join(sessionPath.replace(/\.jsonl$/, ''), 'subagents')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, `agent-${agentId}.jsonl`),
+      lines.map((l) => JSON.stringify(l)).join('\n'),
+      'utf-8',
+    )
+  }
+
+  function assistant(
+    requestId: string,
+    timestamp: string,
+    usage: Record<string, unknown>,
+    model = MODEL,
+  ): object {
+    return {
+      type: 'assistant',
+      timestamp,
+      requestId,
+      message: { model, content: [{ type: 'text', text: 'ok' }], usage },
+    }
+  }
+
+  const dispatchLine = {
+    type: 'assistant',
+    timestamp: '2026-01-01T10:00:00Z',
+    requestId: 'req-dispatch',
+    message: {
+      model: MODEL,
+      content: [
+        { type: 'tool_use', name: 'Task', id: 'task1', input: { subagent_type: 'worker', description: 'Do work' } },
+      ],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+  }
+
+  async function detailOf(lines: object[], subagents: Record<string, object[]> = {}) {
+    const file = writeSession(lines)
+    for (const [id, l] of Object.entries(subagents)) writeSubagent(file, id, l)
+    return parseDetail(file, 'sess', '/proj', 'proj')
+  }
+
+  it('keeps the largest-output usage and the first timestamp for a repeated main requestId', async () => {
+    const d = await detailOf([
+      assistant('req-1', '2026-01-01T10:00:00Z', { input_tokens: 10, output_tokens: 5 }),
+      assistant('req-1', '2026-01-01T10:00:05Z', { input_tokens: 10, output_tokens: 120 }),
+    ])
+
+    expect(d.requests).toHaveLength(1)
+    expect(d.requests[0]).toMatchObject({
+      requestId: 'req-1',
+      timestamp: '2026-01-01T10:00:00Z',
+      model: MODEL,
+      source: 'main',
+    })
+    expect(d.requests[0].usage.outputTokens).toBe(120)
+    expect(d.tokensByModel[MODEL].outputTokens).toBe(120)
+    expect(d.tokensByModel[MODEL].apiCalls).toBe(1)
+    expect(d.totalTokens.outputTokens).toBe(120)
+  })
+
+  it('keeps the largest-output usage for a matched subagent requestId', async () => {
+    const d = await detailOf(
+      [
+        dispatchLine,
+        {
+          type: 'progress',
+          timestamp: '2026-01-01T10:01:00Z',
+          parentToolUseID: 'task1',
+          data: { agentId: 'abc123' },
+        },
+      ],
+      {
+        abc123: [
+          assistant('sub-1', '2026-01-01T10:02:00Z', { input_tokens: 7, output_tokens: 5 }),
+          assistant('sub-1', '2026-01-01T10:02:03Z', { input_tokens: 7, output_tokens: 90 }),
+        ],
+      },
+    )
+
+    const sub = d.requests.filter((r) => r.requestId === 'sub-1')
+    expect(sub).toHaveLength(1)
+    expect(sub[0]).toMatchObject({ source: 'subagent', agentId: 'abc123', timestamp: '2026-01-01T10:02:00Z' })
+    expect(sub[0].usage.outputTokens).toBe(90)
+    // dispatch line (1) + subagent (90), subagent counted once
+    expect(d.tokensByModel[MODEL].outputTokens).toBe(91)
+    expect(d.tokensByModel[MODEL].apiCalls).toBe(2)
+  })
+
+  it('records an orphan subagent file with its agent id and largest output', async () => {
+    const d = await detailOf([assistant('req-main', '2026-01-01T10:00:00Z', { output_tokens: 1 })], {
+      orphan9: [
+        assistant('orph-1', '2026-01-01T10:05:00Z', { output_tokens: 3 }),
+        assistant('orph-1', '2026-01-01T10:05:02Z', { output_tokens: 40 }),
+      ],
+    })
+
+    const orph = d.requests.filter((r) => r.requestId === 'orph-1')
+    expect(orph).toHaveLength(1)
+    expect(orph[0]).toMatchObject({ source: 'subagent', agentId: 'orphan9' })
+    expect(orph[0].usage.outputTokens).toBe(40)
+    expect(d.tokensByModel[MODEL].outputTokens).toBe(41)
+  })
+
+  it('captures speed, service tier, geo, server tool use and the 5m/1h cache split', async () => {
+    const d = await detailOf([
+      assistant('req-new', '2026-01-01T10:00:00Z', {
+        input_tokens: 1,
+        output_tokens: 2,
+        cache_creation_input_tokens: 100,
+        cache_creation: { ephemeral_5m_input_tokens: 30, ephemeral_1h_input_tokens: 70 },
+        server_tool_use: { web_search_requests: 2, web_fetch_requests: 1 },
+        speed: 'fast',
+        service_tier: 'standard',
+        inference_geo: 'us',
+      }),
+      assistant('req-legacy', '2026-01-01T10:01:00Z', { input_tokens: 1, output_tokens: 2, cache_creation_input_tokens: 50 }),
+    ])
+
+    const byId = Object.fromEntries(d.requests.map((r) => [r.requestId, r.usage]))
+    expect(byId['req-new']).toMatchObject({
+      cacheCreationInputTokens: 100,
+      cacheCreation5mInputTokens: 30,
+      cacheCreation1hInputTokens: 70,
+      webSearchRequests: 2,
+      webFetchRequests: 1,
+      speed: 'fast',
+      serviceTier: 'standard',
+      inferenceGeo: 'us',
+    })
+    expect(byId['req-legacy']).toMatchObject({
+      cacheCreationInputTokens: 50,
+      cacheCreation5mInputTokens: 50,
+      cacheCreation1hInputTokens: 0,
+      webSearchRequests: 0,
+      webFetchRequests: 0,
+    })
+    expect(byId['req-legacy'].speed).toBeUndefined()
+  })
+
+  it('skips <synthetic> lines and sorts main and subagent records by timestamp', async () => {
+    const d = await detailOf(
+      [
+        assistant('req-late', '2026-01-01T10:10:00Z', { output_tokens: 1 }),
+        assistant('req-synth', '2026-01-01T10:00:30Z', { output_tokens: 1 }, '<synthetic>'),
+        assistant('req-early', '2026-01-01T10:00:00Z', { output_tokens: 1 }),
+      ],
+      { sortagent: [assistant('sub-mid', '2026-01-01T10:05:00Z', { output_tokens: 1 })] },
+    )
+
+    expect(d.requests.map((r) => r.requestId)).toEqual(['req-early', 'sub-mid', 'req-late'])
   })
 })

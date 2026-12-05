@@ -7,6 +7,7 @@ export interface ModelCostBreakdown {
   outputCost: number
   cacheReadCost: number
   cacheWriteCost: number
+  webSearchCost: number
   totalCost: number
   tokens: TokenUsage
 }
@@ -16,6 +17,7 @@ export interface CategoryCosts {
   output: number
   cacheRead: number
   cacheWrite: number
+  webSearch: number
 }
 
 export interface CostBreakdown {

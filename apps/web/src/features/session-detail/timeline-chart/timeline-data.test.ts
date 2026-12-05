@@ -63,6 +63,7 @@ describe('buildTimelineChartData', () => {
         agentLanes: [],
         skillMarkers: [],
         errorMarkers: [],
+        eventMarkers: [],
       })
     })
   })

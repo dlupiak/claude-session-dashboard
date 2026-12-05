@@ -4,6 +4,7 @@ import type {
   AgentInvocation,
   SkillInvocation,
   SessionError,
+  SessionEvent,
 } from '@/lib/parsers/types'
 import type { TooltipItem } from './timeline-types'
 import { buildTimelineChartData } from './timeline-data'
@@ -16,13 +17,17 @@ interface Props {
   agents: AgentInvocation[]
   skills: SkillInvocation[]
   errors: SessionError[]
+  events?: SessionEvent[]
 }
+
+const EMPTY_EVENTS: SessionEvent[] = []
 
 export function TimelineEventsChart({
   turns,
   agents,
   skills,
   errors,
+  events = EMPTY_EVENTS,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
@@ -46,8 +51,8 @@ export function TimelineEventsChart({
   }, [])
 
   const chartData = useMemo(
-    () => buildTimelineChartData(turns, agents, skills, errors),
-    [turns, agents, skills, errors],
+    () => buildTimelineChartData(turns, agents, skills, errors, events),
+    [turns, agents, skills, errors, events],
   )
 
   // Collect all tool names for legend (main lane + agent dots)
@@ -129,7 +134,7 @@ export function TimelineEventsChart({
       <div className="mb-3 flex items-start justify-between gap-2">
         <div className="flex-1">
           {allToolNames.length > 0 && (
-            <TimelineLegend toolNames={allToolNames} />
+            <TimelineLegend toolNames={allToolNames} eventKinds={chartData.eventMarkers.map((e) => e.kind)} />
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">

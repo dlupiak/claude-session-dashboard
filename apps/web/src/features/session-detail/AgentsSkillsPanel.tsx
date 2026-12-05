@@ -79,6 +79,7 @@ export function AgentDispatchesPanel({
               {a.model && (
                 <span className="shrink-0 rounded bg-gray-800 px-1.5 py-0.5 text-[10px] font-mono text-gray-400">
                   {a.model.replace(/^claude-/, '').replace(/-\d{8}$/, '')}
+                  {!a.model.startsWith('claude-') && ' (requested)'}
                 </span>
               )}
               <span className="min-w-0 flex-1 truncate text-xs text-gray-400">

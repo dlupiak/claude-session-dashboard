@@ -31,6 +31,10 @@ export function getStatsPathFor(source: DataSource): string {
   return path.join(source.claudeDir, 'stats-cache.json')
 }
 
+export function getClaudeSettingsPath(): string {
+  return path.join(CLAUDE_DIR, 'settings.json')
+}
+
 /**
  * Decode a project directory name back to a filesystem path.
  * ~/.claude/projects stores dirs like "-Users-username-Documents-GitHub-foo"

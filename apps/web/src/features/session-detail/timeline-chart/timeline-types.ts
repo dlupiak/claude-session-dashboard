@@ -1,3 +1,5 @@
+import type { SessionEvent } from '@/lib/parsers/types'
+
 export interface TimelineEvent {
   timestampMs: number
   toolName: string
@@ -39,6 +41,14 @@ export interface ErrorMarkerData {
   relativeX: number
 }
 
+export interface EventMarkerData {
+  kind: SessionEvent['kind']
+  label: string
+  url?: string
+  timestampMs: number
+  relativeX: number
+}
+
 export interface TimelineChartData {
   startMs: number
   endMs: number
@@ -47,6 +57,7 @@ export interface TimelineChartData {
   agentLanes: AgentLaneData[]
   skillMarkers: SkillMarkerData[]
   errorMarkers: ErrorMarkerData[]
+  eventMarkers: EventMarkerData[]
 }
 
 export type TooltipItem =
@@ -59,3 +70,4 @@ export type TooltipItem =
       timestamp: string
     }
   | { kind: 'error'; message: string; type: string; timestamp: string }
+  | { kind: 'event'; eventKind: SessionEvent['kind']; label: string; url?: string; timestamp: string }

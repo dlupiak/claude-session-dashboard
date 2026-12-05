@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { StatsCache } from './types'
+import { buildLedger } from './request-ledger'
+import { ledgerSession, local, req } from '@/test/ledger-fixtures'
 
 // vi.mock is hoisted — define all mocks inline, no variable references
 
@@ -21,13 +23,10 @@ vi.mock('@/lib/cache/disk-cache', () => ({
   writeDiskCache: vi.fn(),
 }))
 
-vi.mock('@/lib/scanner/session-scanner', () => ({
-  scanAllSessionsWithPaths: vi.fn(),
-}))
-
-vi.mock('@/lib/parsers/session-parser', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/parsers/session-parser')>()),
-  parseDetail: vi.fn(),
+vi.mock('@/lib/parsers/request-ledger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/parsers/request-ledger')>()),
+  loadLedger: vi.fn(),
+  loadLedgerOrEmpty: vi.fn(),
 }))
 
 // ---------------------------------------------------------------------------
@@ -37,7 +36,7 @@ vi.mock('@/lib/parsers/session-parser', async (importOriginal) => ({
 function makeStatsCache(overrides: Partial<StatsCache> = {}): StatsCache {
   return {
     version: 1,
-    lastComputedDate: new Date().toISOString(), // today — no enrichment needed by default
+    lastComputedDate: new Date().toISOString(),
     dailyActivity: [],
     dailyModelTokens: [],
     modelUsage: {},
@@ -59,10 +58,12 @@ function makeStat(mtimeMs = 1_000_000) {
   return { mtimeMs }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers to import the module fresh (resets module-level cache variables)
-// ---------------------------------------------------------------------------
+async function setLedger(sessions: Parameters<typeof buildLedger>[0]) {
+  const { loadLedgerOrEmpty } = await import('@/lib/parsers/request-ledger')
+  vi.mocked(loadLedgerOrEmpty).mockResolvedValue(buildLedger(sessions))
+}
 
+// Fresh module instance (resets module-level cache variables)
 async function freshParseStats() {
   vi.resetModules()
   const mod = await import('./stats-parser')
@@ -74,12 +75,13 @@ async function freshParseStats() {
 // ---------------------------------------------------------------------------
 
 describe('parseStats', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
+    await setLedger([])
   })
 
-  describe('happy path — valid stats-cache.json, fresh date', () => {
-    it('returns parsed stats from disk when mtime matches disk cache', async () => {
+  describe('happy path — valid stats-cache.json, empty ledger', () => {
+    it('returns stats from disk cache when mtime matches', async () => {
       const { promises: fsMock } = await import('node:fs')
       const { readDiskCache } = await import('@/lib/cache/disk-cache')
       const parseStats = await freshParseStats()
@@ -90,11 +92,16 @@ describe('parseStats', () => {
 
       const result = await parseStats()
 
-      expect(result).toEqual(stats)
+      expect(result).toMatchObject({
+        totalSessions: 5,
+        hourCounts: { '9': 3, '14': 2 },
+        longestSession: stats.longestSession,
+        firstSessionDate: stats.firstSessionDate,
+      })
       expect(readDiskCache).toHaveBeenCalledWith('stats', 1_000_000, expect.anything())
     })
 
-    it('parses stats from raw file when disk cache misses', async () => {
+    it('parses the raw file when the disk cache misses and writes it back', async () => {
       const { promises: fsMock } = await import('node:fs')
       const { readDiskCache, writeDiskCache } = await import('@/lib/cache/disk-cache')
       const parseStats = await freshParseStats()
@@ -106,359 +113,149 @@ describe('parseStats', () => {
 
       const result = await parseStats()
 
-      expect(result).toEqual(stats)
+      expect(result?.totalSessions).toBe(5)
       expect(writeDiskCache).toHaveBeenCalledWith('stats', '/mock/.claude/stats-cache.json', 1_000_000, stats)
     })
   })
 
   describe('in-memory cache hit', () => {
-    it('returns cached result on second call without hitting disk again', async () => {
+    it('serves the second call without hitting the disk cache again', async () => {
       const { promises: fsMock } = await import('node:fs')
       const { readDiskCache } = await import('@/lib/cache/disk-cache')
       const parseStats = await freshParseStats()
 
-      const stats = makeStatsCache()
       vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
-      vi.mocked(readDiskCache).mockReturnValue(stats)
+      vi.mocked(readDiskCache).mockReturnValue(makeStatsCache())
 
       await parseStats()
       const result2 = await parseStats()
 
-      // readDiskCache should only be called once (in-memory cache serves second call)
       expect(readDiskCache).toHaveBeenCalledTimes(1)
-      expect(result2).toEqual(stats)
+      expect(result2?.totalSessions).toBe(5)
     })
   })
 
-  describe('missing stats file — falls back to computing from sessions', () => {
-    it('returns null when no sessions exist and stat() fails', async () => {
+  describe('missing stats file — computes from the ledger alone', () => {
+    it('returns null when the file is missing and the ledger is empty', async () => {
       const { promises: fsMock } = await import('node:fs')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
       const parseStats = await freshParseStats()
-
       vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([])
+
+      expect(await parseStats()).toBeNull()
+    })
+
+    it('builds stats from ledger sessions when the file is missing', async () => {
+      const { promises: fsMock } = await import('node:fs')
+      const parseStats = await freshParseStats()
+      vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
+      await setLedger([
+        ledgerSession('s1', local(2026, 3, 1, 9), local(2026, 3, 1, 10), {
+          requests: [req('r1', local(2026, 3, 1, 9, 5), 10, 5)],
+        }),
+      ])
 
       const result = await parseStats()
 
-      // With no sessions, computeStatsFromSessions returns a valid minimal stats object
-      expect(result).not.toBeNull()
-      expect(result?.totalSessions).toBe(0)
-      expect(result?.totalMessages).toBe(0)
-    })
-
-    it('calls scanAllSessionsWithPaths when stats file is missing', async () => {
-      const { promises: fsMock } = await import('node:fs')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-      const parseStats = await freshParseStats()
-
-      vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([])
-
-      await parseStats()
-
-      expect(scanAllSessionsWithPaths).toHaveBeenCalled()
+      expect(result?.totalSessions).toBe(1)
+      expect(result?.modelUsage.opus).toMatchObject({ inputTokens: 10, outputTokens: 5, apiCalls: 1 })
     })
   })
 
-  describe('malformed stats file — falls back gracefully', () => {
-    it('falls back to session computation when JSON is invalid', async () => {
+  describe('malformed stats file — falls back to the ledger', () => {
+    const oneSession = () =>
+      setLedger([
+        ledgerSession('s1', local(2026, 3, 1, 9), local(2026, 3, 1, 10), {
+          requests: [req('r1', local(2026, 3, 1, 9, 5), 1, 1)],
+        }),
+      ])
+
+    it('falls back when JSON is invalid', async () => {
       const { promises: fsMock } = await import('node:fs')
       const { readDiskCache } = await import('@/lib/cache/disk-cache')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
       const parseStats = await freshParseStats()
-
       vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
       vi.mocked(readDiskCache).mockReturnValue(null)
       vi.mocked(fsMock.readFile).mockResolvedValue('invalid-json{{{' as never)
-      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([])
+      await oneSession()
 
-      const result = await parseStats()
-
-      // Should not throw, falls back to computeStatsFromSessions
-      expect(scanAllSessionsWithPaths).toHaveBeenCalled()
-      // With empty sessions, returns a valid minimal object
-      expect(result?.totalSessions).toBe(0)
+      expect((await parseStats())?.totalSessions).toBe(1)
     })
 
-    it('falls back when Zod validation fails on stats file content', async () => {
+    it('falls back when Zod validation fails', async () => {
       const { promises: fsMock } = await import('node:fs')
       const { readDiskCache } = await import('@/lib/cache/disk-cache')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
       const parseStats = await freshParseStats()
-
-      const badStats = { version: 1, lastComputedDate: 'bad' } // missing required fields
       vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
       vi.mocked(readDiskCache).mockReturnValue(null)
-      vi.mocked(fsMock.readFile).mockResolvedValue(JSON.stringify(badStats) as never)
-      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([])
+      vi.mocked(fsMock.readFile).mockResolvedValue(JSON.stringify({ version: 1, lastComputedDate: 'bad' }) as never)
+      await oneSession()
 
-      const result = await parseStats()
-
-      expect(scanAllSessionsWithPaths).toHaveBeenCalled()
-      expect(result?.totalSessions).toBe(0)
+      expect((await parseStats())?.totalSessions).toBe(1)
     })
   })
 
-  describe('stale cache — triggers enrichment with recent sessions', () => {
-    it('calls scanAllSessionsWithPaths when lastComputedDate is before today', async () => {
+  describe('stale base — ledger adds only post-cutoff activity', () => {
+    it('adds post-cutoff sessions and requests on top of the base, ignoring pre-cutoff ones', async () => {
       const { promises: fsMock } = await import('node:fs')
       const { readDiskCache } = await import('@/lib/cache/disk-cache')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
       const parseStats = await freshParseStats()
-
-      // lastComputedDate in the past — triggers enrichment
-      const staleStats = makeStatsCache({ lastComputedDate: '2024-01-01T00:00:00.000Z' })
-      vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
-      vi.mocked(readDiskCache).mockReturnValue(staleStats)
-      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([])
-
-      const result = await parseStats()
-
-      expect(scanAllSessionsWithPaths).toHaveBeenCalled()
-      // Returns original stats when no recent sessions found
-      expect(result).toEqual(staleStats)
-    })
-
-    it('merges recent sessions into stale stats', async () => {
-      const { promises: fsMock } = await import('node:fs')
-      const { readDiskCache } = await import('@/lib/cache/disk-cache')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-      const { parseDetail } = await import('@/lib/parsers/session-parser')
-      const parseStats = await freshParseStats()
-
-      const staleStats = makeStatsCache({
-        lastComputedDate: '2024-01-01T00:00:00.000Z',
-        totalSessions: 3,
-        totalMessages: 30,
-      })
-
-      const recentSession = {
-        sessionId: 'new-session',
-        projectPath: '/proj',
-        projectName: 'proj',
-        branch: 'main',
-        cwd: '/proj',
-        startedAt: new Date().toISOString(),
-        lastActiveAt: new Date().toISOString(),
-        durationMs: 1800000,
-        messageCount: 5,
-        userMessageCount: 3,
-        assistantMessageCount: 2,
-        isActive: false,
-        model: 'claude-opus-4-6',
-        version: '1.0.0',
-        toolCallCount: 0,
-        fileSizeBytes: 512,
-        isInteractive: true,
-        filePath: '/proj/new-session.jsonl',
-      }
 
       vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
-      vi.mocked(readDiskCache).mockReturnValue(staleStats)
-      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([recentSession])
-      vi.mocked(parseDetail).mockResolvedValue({
-        sessionId: 'new-session',
-        projectPath: '/proj',
-        projectName: 'proj',
-        branch: 'main',
-        isInteractive: true,
-        turns: [
-          { uuid: 't1', type: 'user', timestamp: new Date().toISOString(), toolCalls: [] },
-          { uuid: 't2', type: 'assistant', timestamp: new Date().toISOString(), toolCalls: [] },
-          { uuid: 't3', type: 'user', timestamp: new Date().toISOString(), toolCalls: [] },
-          { uuid: 't4', type: 'assistant', timestamp: new Date().toISOString(), toolCalls: [] },
-          { uuid: 't5', type: 'user', timestamp: new Date().toISOString(), toolCalls: [] },
-        ],
-        totalTokens: { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
-        tokensByModel: {},
-        toolFrequency: { Bash: 2 },
-        errors: [],
-        models: ['claude-opus-4-6'],
-        agents: [],
-        skills: [],
-        tasks: [],
-        contextWindow: null,
-      })
-
-      const result = await parseStats()
-
-      // Should have merged the new session
-      expect(result?.totalSessions).toBe(4) // 3 existing + 1 new
-      expect(result?.totalMessages).toBe(35) // 30 existing + 5 from turns
-    })
-  })
-
-  describe('1h cache writes in modelUsage', () => {
-    it('carries cacheCreation1hInputTokens from session tokensByModel into modelUsage', async () => {
-      const { promises: fsMock } = await import('node:fs')
-      const { readDiskCache } = await import('@/lib/cache/disk-cache')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-      const { parseDetail } = await import('@/lib/parsers/session-parser')
-      const parseStats = await freshParseStats()
-
-      const now = new Date().toISOString()
-      const staleStats = makeStatsCache({
-        lastComputedDate: '2024-01-01T00:00:00.000Z',
-        modelUsage: {
-          'claude-opus-5-5': {
-            inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 100,
+      vi.mocked(readDiskCache).mockReturnValue(
+        makeStatsCache({
+          lastComputedDate: '2026-03-05',
+          totalSessions: 5,
+          modelUsage: {
+            opus: { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, apiCalls: 4 },
           },
-        },
-      })
-
-      vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
-      vi.mocked(readDiskCache).mockReturnValue(staleStats)
-      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([{
-        sessionId: 's1', projectPath: '/proj', projectName: 'proj', branch: 'main', cwd: '/proj',
-        startedAt: now, lastActiveAt: now, durationMs: 1000, messageCount: 1, userMessageCount: 1,
-        assistantMessageCount: 0, isActive: false, model: 'claude-opus-5-5', version: '1.0.0',
-        toolCallCount: 0, fileSizeBytes: 1, isInteractive: true, filePath: '/proj/s1.jsonl',
-      }])
-      const usage = {
-        inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0,
-        cacheCreationInputTokens: 1000, cacheCreation1hInputTokens: 800,
-      }
-      vi.mocked(parseDetail).mockResolvedValue({
-        sessionId: 's1', projectPath: '/proj', projectName: 'proj', branch: 'main', isInteractive: true,
-        turns: [{ uuid: 't1', type: 'user', timestamp: now, toolCalls: [] }],
-        totalTokens: usage,
-        tokensByModel: { 'claude-opus-5-5': usage },
-        toolFrequency: {}, errors: [], models: ['claude-opus-5-5'],
-        agents: [], skills: [], tasks: [], contextWindow: null,
-      })
+        }),
+      )
+      await setLedger([
+        ledgerSession('old', local(2026, 3, 3, 9), local(2026, 3, 3, 10), {
+          requests: [req('old-r', local(2026, 3, 3, 9, 5), 5000, 500)],
+        }),
+        ledgerSession('new', local(2026, 3, 8, 9), local(2026, 3, 8, 10), {
+          requests: [req('new-r', local(2026, 3, 8, 9, 5), 7, 3)],
+        }),
+      ])
 
       const result = await parseStats()
 
-      expect(result?.modelUsage['claude-opus-5-5'].cacheCreationInputTokens).toBe(1100)
-      expect(result?.modelUsage['claude-opus-5-5'].cacheCreation1hInputTokens).toBe(800)
+      expect(result?.totalSessions).toBe(6)
+      expect(result?.modelUsage.opus).toMatchObject({ inputTokens: 107, outputTokens: 13, apiCalls: 5 })
     })
-  })
 
-  describe('merge cache — avoids re-scanning within 60 seconds', () => {
-    it('returns merge cache on repeated stale calls within 60 seconds', async () => {
+    it('does not mutate or grow the cached base across repeated calls', async () => {
       const { promises: fsMock } = await import('node:fs')
       const { readDiskCache } = await import('@/lib/cache/disk-cache')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
       const parseStats = await freshParseStats()
 
-      const staleStats = makeStatsCache({ lastComputedDate: '2024-01-01T00:00:00.000Z' })
       vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
-      vi.mocked(readDiskCache).mockReturnValue(staleStats)
-      vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([])
+      vi.mocked(readDiskCache).mockReturnValue(makeStatsCache({ lastComputedDate: '2026-03-05' }))
+      await setLedger([
+        ledgerSession('new', local(2026, 3, 8, 9), local(2026, 3, 8, 10), {
+          requests: [req('new-r', local(2026, 3, 8, 9, 5), 7, 3)],
+        }),
+      ])
 
-      // First call — triggers scan
-      await parseStats()
-      // Second call — should use merge cache (same mtime, within 60s)
-      await parseStats()
+      const first = await parseStats()
+      const second = await parseStats()
 
-      // scanAllSessionsWithPaths should only be called once
-      expect(scanAllSessionsWithPaths).toHaveBeenCalledTimes(1)
+      expect(second?.totalSessions).toBe(first?.totalSessions)
+      expect(second?.modelUsage.opus.inputTokens).toBe(7)
     })
   })
 
-  describe('returns null when everything fails', () => {
-    it('returns null when stat fails and session scan throws', async () => {
+  describe('ledger failure', () => {
+    it('still returns base stats when the ledger is empty because scanning failed', async () => {
       const { promises: fsMock } = await import('node:fs')
-      const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
+      const { readDiskCache } = await import('@/lib/cache/disk-cache')
       const parseStats = await freshParseStats()
+      vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
+      vi.mocked(readDiskCache).mockReturnValue(makeStatsCache())
 
-      vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-      vi.mocked(scanAllSessionsWithPaths).mockRejectedValue(new Error('scan failed'))
-
-      const result = await parseStats()
-
-      expect(result).toBeNull()
+      expect((await parseStats())?.totalSessions).toBe(5)
     })
-  })
-})
-
-// ---------------------------------------------------------------------------
-// updateHourCounts — tested indirectly via computeStatsFromSessions
-// ---------------------------------------------------------------------------
-
-describe('hour bucketing (via computeStatsFromSessions)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
-
-  it('increments the correct hour bucket from startedAt timestamp', async () => {
-    const { promises: fsMock } = await import('node:fs')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const { parseDetail } = await import('@/lib/parsers/session-parser')
-    const parseStats = await freshParseStats()
-
-    // startedAt at 09:00 UTC
-    const session = {
-      sessionId: 'hour-test',
-      projectPath: '/proj',
-      projectName: 'proj',
-      branch: null,
-      cwd: '/proj',
-      startedAt: '2026-03-10T09:00:00.000Z',
-      lastActiveAt: '2026-03-10T09:30:00.000Z',
-      durationMs: 1800000,
-      messageCount: 2,
-      userMessageCount: 1,
-      assistantMessageCount: 1,
-      isActive: false,
-      model: null,
-      version: null,
-      toolCallCount: 0,
-      fileSizeBytes: 256,
-      isInteractive: true,
-      filePath: '/proj/hour-test.jsonl',
-    }
-
-    // stat fails → goes to computeStatsFromSessions
-    vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([session])
-    vi.mocked(parseDetail).mockRejectedValue(new Error('parse error')) // forces summary fallback
-
-    const result = await parseStats()
-
-    // Hour 9 should be incremented
-    expect(result).not.toBeNull()
-    // The hour from '2026-03-10T09:00:00.000Z' — depends on local timezone, so we just
-    // check that some hour bucket was populated
-    const hourValues = Object.values(result!.hourCounts)
-    expect(hourValues.some((v) => v > 0)).toBe(true)
-  })
-
-  it('skips sessions with missing startedAt gracefully', async () => {
-    const { promises: fsMock } = await import('node:fs')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const parseStats = await freshParseStats()
-
-    const session = {
-      sessionId: 'no-time',
-      projectPath: '/proj',
-      projectName: 'proj',
-      branch: null,
-      cwd: '/proj',
-      startedAt: '', // empty — should be skipped by updateHourCounts
-      lastActiveAt: '',
-      durationMs: 0,
-      messageCount: 0,
-      userMessageCount: 0,
-      assistantMessageCount: 0,
-      isActive: false,
-      model: null,
-      version: null,
-      toolCallCount: 0,
-      fileSizeBytes: 0,
-      isInteractive: true,
-      filePath: '/proj/no-time.jsonl',
-    }
-
-    vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([session])
-
-    const result = await parseStats()
-
-    expect(result).not.toBeNull()
-    // hourCounts should be empty (skipped due to empty startedAt)
-    expect(Object.keys(result!.hourCounts)).toHaveLength(0)
   })
 })
 
@@ -653,8 +450,9 @@ describe('mergeStatsCaches', () => {
 // ---------------------------------------------------------------------------
 
 describe('parseStatsFrom', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
+    await setLedger([])
   })
 
   async function freshParseStatsFrom() {
@@ -682,22 +480,17 @@ describe('parseStatsFrom', () => {
     expect(fsMock.readFile).toHaveBeenCalledWith('/home/user/.claude/stats-cache.json', 'utf-8')
   })
 
-  it('returns null when stats file does not exist for source', async () => {
+  it('returns null when the source file is missing and the ledger is empty', async () => {
     const { promises: fsMock } = await import('node:fs')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const parseStatsFrom = await freshParseStatsFrom()
+        const parseStatsFrom = await freshParseStatsFrom()
 
     const source = { id: 'wsl-ubuntu', label: 'WSL - Ubuntu', claudeDir: '/wsl/home/.claude', platform: 'wsl' as const, available: true }
 
     vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-    // computeStatsFromSessions will be called as fallback — mock it to return empty
-    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([])
 
     const result = await parseStatsFrom(source)
 
-    // Falls back to computeStatsFromSessions which returns a minimal stats object
-    expect(result).not.toBeNull()
-    expect(result?.totalSessions).toBe(0)
+    expect(result).toBeNull()
   })
 })
 
@@ -706,8 +499,9 @@ describe('parseStatsFrom', () => {
 // ---------------------------------------------------------------------------
 
 describe('parseStatsMultiSource', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
+    await setLedger([])
   })
 
   async function freshModule() {
@@ -718,8 +512,7 @@ describe('parseStatsMultiSource', () => {
   it('returns null when no sources have stats', async () => {
     const { promises: fsMock } = await import('node:fs')
     const { getDataSources } = await import('@/lib/utils/claude-path')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const mod = await freshModule()
+        const mod = await freshModule()
 
     // All sources unavailable
     vi.mocked(getDataSources).mockResolvedValue([
@@ -727,7 +520,6 @@ describe('parseStatsMultiSource', () => {
     ])
 
     vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-    vi.mocked(scanAllSessionsWithPaths).mockRejectedValue(new Error('no sessions'))
 
     const result = await mod.parseStatsMultiSource()
 
@@ -782,147 +574,90 @@ describe('parseStatsMultiSource', () => {
   })
 })
 
+
 // ---------------------------------------------------------------------------
 // apiCalls + dailyModelUsage (#93)
 // ---------------------------------------------------------------------------
 
 describe('apiCalls and dailyModelUsage', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
+    await setLedger([])
   })
 
-  function session(sessionId: string, at: string) {
-    return {
-      sessionId, projectPath: '/proj', projectName: 'proj', branch: null, cwd: '/proj',
-      startedAt: at, lastActiveAt: at, durationMs: 1000, messageCount: 1, userMessageCount: 1,
-      assistantMessageCount: 0, isActive: false, model: null, version: null,
-      toolCallCount: 0, fileSizeBytes: 1, isInteractive: true, filePath: `/proj/${sessionId}.jsonl`,
-    }
-  }
-
-  function detail(
-    sessionId: string,
-    tokensByModel: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; apiCalls?: number }>,
-  ) {
-    return {
-      sessionId, projectPath: '/proj', projectName: 'proj', branch: null, isInteractive: true,
-      turns: [], totalTokens: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
-      tokensByModel, toolFrequency: {}, errors: [], models: [],
-      agents: [], skills: [], tasks: [], contextWindow: null,
-    }
-  }
-
-  const recentUsage = { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 20, cacheCreationInputTokens: 3, apiCalls: 3 }
-
-  async function parseStaleWith(stale: StatsCache) {
+  it('counts apiCalls exactly for models seen only in ledger requests after the cutoff', async () => {
     const { promises: fsMock } = await import('node:fs')
     const { readDiskCache } = await import('@/lib/cache/disk-cache')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const { parseDetail } = await import('@/lib/parsers/session-parser')
     const parseStats = await freshParseStats()
-    const now = new Date().toISOString()
-
     vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
-    vi.mocked(readDiskCache).mockReturnValue(stale)
-    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([session('s1', now)])
-    vi.mocked(parseDetail).mockResolvedValue(detail('s1', { 'claude-opus-5-5': recentUsage }))
-    return parseStats()
-  }
+    vi.mocked(readDiskCache).mockReturnValue(makeStatsCache({ lastComputedDate: '2024-01-01' }))
+    await setLedger([
+      ledgerSession('s1', local(2026, 3, 1, 9), local(2026, 3, 1, 10), {
+        requests: [
+          req('a', local(2026, 3, 1, 9, 1), 1, 1, { model: 'claude-opus-5-5' }),
+          req('b', local(2026, 3, 1, 9, 2), 1, 1, { model: 'claude-opus-5-5' }),
+          req('c', local(2026, 3, 1, 9, 3), 1, 1, { model: 'claude-opus-5-5' }),
+        ],
+      }),
+    ])
 
-  it('leaves apiCalls unknown when the stale file model has no count', async () => {
-    const result = await parseStaleWith(makeStatsCache({
-      lastComputedDate: '2024-01-01T00:00:00.000Z',
-      modelUsage: {
-        'claude-opus-5-5': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
-      },
-    }))
-
-    const usage = result!.modelUsage['claude-opus-5-5']
-    expect(usage.apiCalls).toBeUndefined()
-    expect(usage.inputTokens).toBe(110)
-    expect(usage.outputTokens).toBe(55)
-    expect(usage.cacheReadInputTokens).toBe(20)
-  })
-
-  it('counts apiCalls exactly for models seen only in recent sessions', async () => {
-    const result = await parseStaleWith(makeStatsCache({ lastComputedDate: '2024-01-01T00:00:00.000Z' }))
+    const result = await parseStats()
 
     expect(result!.modelUsage['claude-opus-5-5'].apiCalls).toBe(3)
-    const today = new Date().toISOString().split('T')[0]
-    expect(result!.dailyModelUsage).toEqual([
-      { date: today, usageByModel: { 'claude-opus-5-5': recentUsage } },
-    ])
   })
 
-  it('does not mutate the cached stats or grow totals across merge-cache expiry', async () => {
+  it('leaves apiCalls unknown when the base model has no count', async () => {
     const { promises: fsMock } = await import('node:fs')
     const { readDiskCache } = await import('@/lib/cache/disk-cache')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const { parseDetail } = await import('@/lib/parsers/session-parser')
     const parseStats = await freshParseStats()
-    const now = new Date().toISOString()
-
-    const original = makeStatsCache({
-      lastComputedDate: '2024-01-01T00:00:00.000Z',
-      modelUsage: {
-        'file-only-model': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
-      },
-    })
-    const snapshot = structuredClone(original)
-
     vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
-    vi.mocked(readDiskCache).mockReturnValue(original)
-    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([session('s1', now)])
-    vi.mocked(parseDetail).mockResolvedValue(
-      detail('s1', { 'recent-only-model': recentUsage, 'file-only-model': recentUsage }),
+    vi.mocked(readDiskCache).mockReturnValue(
+      makeStatsCache({
+        lastComputedDate: '2024-01-01',
+        modelUsage: {
+          opus: { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+        },
+      }),
     )
+    await setLedger([
+      ledgerSession('s1', local(2026, 3, 1, 9), local(2026, 3, 1, 10), {
+        requests: [req('a', local(2026, 3, 1, 9, 1), 1, 1)],
+      }),
+    ])
 
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      const first = structuredClone(await parseStats())
-      vi.setSystemTime(Date.now() + 61_000) // expire the 60s merge cache
-      const second = await parseStats()
+    const result = await parseStats()
 
-      expect(scanAllSessionsWithPaths).toHaveBeenCalledTimes(2) // really re-merged
-      expect(second!.modelUsage['recent-only-model']).toEqual(first!.modelUsage['recent-only-model'])
-      expect(second!.modelUsage['recent-only-model'].apiCalls).toBe(3)
-      expect(second!.modelUsage['recent-only-model'].inputTokens).toBe(10)
-      expect(second!.modelUsage['file-only-model'].apiCalls).toBeUndefined()
-      expect(second!.modelUsage['file-only-model'].inputTokens).toBe(110)
-      expect(original).toEqual(snapshot)
-    } finally {
-      vi.useRealTimers()
-    }
+    expect(result!.modelUsage.opus.apiCalls).toBeUndefined()
+    expect(result!.modelUsage.opus.inputTokens).toBe(2)
   })
 
-  it('builds per-type dailyModelUsage when computing from sessions', async () => {
+  it('builds per-type dailyModelUsage from the ledger', async () => {
     const { promises: fsMock } = await import('node:fs')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const { parseDetail } = await import('@/lib/parsers/session-parser')
     const parseStats = await freshParseStats()
-
     vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([
-      session('a', '2026-03-11T10:00:00.000Z'),
-      session('b', '2026-03-10T10:00:00.000Z'),
-      session('c', '2026-03-10T11:00:00.000Z'),
+    await setLedger([
+      ledgerSession('s1', local(2026, 3, 1, 9), local(2026, 3, 1, 10), {
+        requests: [
+          req('a', local(2026, 3, 1, 9, 1), 10, 5, {
+            usage: {
+              inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 20, cacheCreationInputTokens: 3,
+              cacheCreation5mInputTokens: 3, cacheCreation1hInputTokens: 0, webSearchRequests: 0, webFetchRequests: 0,
+            },
+          }),
+        ],
+      }),
     ])
-    vi.mocked(parseDetail).mockImplementation(async (_f, sessionId) =>
-      detail(sessionId, { 'claude-opus-5-5': recentUsage }),
-    )
 
     const result = await parseStats()
 
     expect(result!.dailyModelUsage).toEqual([
       {
-        date: '2026-03-10',
+        date: '2026-03-01',
         usageByModel: {
-          'claude-opus-5-5': { inputTokens: 20, outputTokens: 10, cacheReadInputTokens: 40, cacheCreationInputTokens: 6, apiCalls: 6 },
+          opus: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 20, cacheCreationInputTokens: 3, apiCalls: 1 },
         },
       },
-      { date: '2026-03-11', usageByModel: { 'claude-opus-5-5': recentUsage } },
     ])
-    expect(result!.modelUsage['claude-opus-5-5'].apiCalls).toBe(9)
   })
 
   it('mergeStatsCaches sums known apiCalls, drops partial ones, merges dailyModelUsage', async () => {
@@ -960,10 +695,9 @@ describe('apiCalls and dailyModelUsage', () => {
     expect('dailyModelUsage' in withoutDaily).toBe(false)
   })
 
-  it('parses an old-format file (no apiCalls, no dailyModelUsage) without fallback', async () => {
+  it('parses an old-format file (no apiCalls, no dailyModelUsage) without losing its model usage', async () => {
     const { promises: fsMock } = await import('node:fs')
     const { readDiskCache } = await import('@/lib/cache/disk-cache')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
     const parseStats = await freshParseStats()
 
     const oldFormat = makeStatsCache({
@@ -977,118 +711,6 @@ describe('apiCalls and dailyModelUsage', () => {
 
     const result = await parseStats()
 
-    expect(result).toEqual(oldFormat)
-    expect(scanAllSessionsWithPaths).not.toHaveBeenCalled()
-  })
-})
-
-// ---------------------------------------------------------------------------
-// Cross-session requestId dedup (#256): forked/resumed sessions copy earlier
-// assistant lines (same requestId) into a new JSONL file.
-// ---------------------------------------------------------------------------
-
-describe('cross-session requestId dedup', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
-
-  const M = 'claude-opus-5-5'
-  const tok = (n: number) => ({
-    inputTokens: n, outputTokens: n, cacheReadInputTokens: n, cacheCreationInputTokens: n,
-    cacheCreation1hInputTokens: n, apiCalls: 1,
-  })
-
-  function session(sessionId: string, at: string) {
-    return {
-      sessionId, projectPath: '/proj', projectName: 'proj', branch: null, cwd: '/proj',
-      startedAt: at, lastActiveAt: at, durationMs: 1000, messageCount: 1, userMessageCount: 1,
-      assistantMessageCount: 0, isActive: false, model: null, version: null,
-      toolCallCount: 0, fileSizeBytes: 1, isInteractive: true, filePath: `/proj/${sessionId}.jsonl`,
-    }
-  }
-
-  /** Session detail whose tokensByModel is the sum of its per-request turns. */
-  function detail(sessionId: string, requests: Array<[requestId: string, n: number]>) {
-    const turns = requests.map(([requestId, n]) => ({
-      uuid: requestId, type: 'assistant' as const, timestamp: '', model: M, toolCalls: [], tokens: tok(n), requestId,
-    }))
-    const sum = requests.reduce((s, [, n]) => s + n, 0)
-    const total = { ...tok(sum), apiCalls: requests.length }
-    return {
-      sessionId, projectPath: '/proj', projectName: 'proj', branch: null, isInteractive: true,
-      turns, totalTokens: { ...total }, tokensByModel: { [M]: { ...total } },
-      toolFrequency: {}, errors: [], models: [M], agents: [], skills: [], tasks: [], contextWindow: null,
-    }
-  }
-
-  it('dedupedTokensByModel drops already-seen requests and leaves detail untouched', async () => {
-    vi.resetModules()
-    const { dedupedTokensByModel } = await import('./stats-parser')
-    const seen = new Set<string>()
-    const original = detail('orig', [['r1', 10], ['r2', 20]])
-    const fork = detail('fork', [['r1', 10], ['r2', 20], ['r3', 5]])
-    const forkSnapshot = structuredClone(fork)
-
-    expect(dedupedTokensByModel(original, seen)[M]).toEqual({ ...tok(30), apiCalls: 2 })
-    expect(dedupedTokensByModel(fork, seen)[M]).toEqual({ ...tok(5), apiCalls: 1 })
-    expect(fork).toEqual(forkSnapshot)
-    // Fully duplicated session contributes nothing
-    expect(dedupedTokensByModel(detail('dup', [['r3', 5]]), seen)).toEqual({})
-  })
-
-  it('counts a shared requestId once when computing from sessions; earliest session owns it', async () => {
-    const { promises: fsMock } = await import('node:fs')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const { parseDetail } = await import('@/lib/parsers/session-parser')
-    const parseStats = await freshParseStats()
-
-    vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
-    // Fork listed first but started later
-    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([
-      session('fork', '2026-03-11T10:00:00.000Z'),
-      session('orig', '2026-03-10T10:00:00.000Z'),
-    ])
-    const details = {
-      orig: detail('orig', [['r1', 10]]),
-      fork: detail('fork', [['r1', 10], ['r2', 1]]),
-    }
-    vi.mocked(parseDetail).mockImplementation(async (_f, id) => details[id as 'orig' | 'fork'])
-
-    const result = await parseStats()
-
-    expect(result!.modelUsage[M]).toEqual({ ...tok(11), apiCalls: 2 })
-    expect(result!.dailyModelUsage).toEqual([
-      { date: '2026-03-10', usageByModel: { [M]: tok(10) } },
-      { date: '2026-03-11', usageByModel: { [M]: tok(1) } },
-    ])
-    expect(result!.dailyModelTokens).toEqual([
-      { date: '2026-03-10', tokensByModel: { [M]: 20 } },
-      { date: '2026-03-11', tokensByModel: { [M]: 2 } },
-    ])
-    expect(details.fork.tokensByModel[M]).toEqual({ ...tok(11), apiCalls: 2 })
-  })
-
-  it('counts a shared requestId once when merging recent sessions into stale stats', async () => {
-    const { promises: fsMock } = await import('node:fs')
-    const { readDiskCache } = await import('@/lib/cache/disk-cache')
-    const { scanAllSessionsWithPaths } = await import('@/lib/scanner/session-scanner')
-    const { parseDetail } = await import('@/lib/parsers/session-parser')
-    const parseStats = await freshParseStats()
-    const later = new Date().toISOString()
-    const earlier = new Date(Date.now() - 1000).toISOString()
-
-    vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
-    vi.mocked(readDiskCache).mockReturnValue(makeStatsCache({ lastComputedDate: '2024-01-01T00:00:00.000Z' }))
-    vi.mocked(scanAllSessionsWithPaths).mockResolvedValue([session('fork', later), session('orig', earlier)])
-    vi.mocked(parseDetail).mockImplementation(async (_f, id) =>
-      id === 'orig' ? detail('orig', [['r1', 10]]) : detail('fork', [['r1', 10], ['r2', 1]]),
-    )
-
-    const result = await parseStats()
-
-    expect(result!.modelUsage[M]).toEqual({ ...tok(11), apiCalls: 2 })
-    const today = later.split('T')[0]
-    const todayUsage = result!.dailyModelUsage!.find((d) => d.date === today)!
-    expect(todayUsage.usageByModel[M].apiCalls).toBe(2)
+    expect(result?.modelUsage).toEqual(oldFormat.modelUsage)
   })
 })

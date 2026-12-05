@@ -1,17 +1,48 @@
 import { Link } from '@tanstack/react-router'
-import type { TokenUsage } from '@/lib/parsers/types'
+import type { ClaudeCodeCost, TokenUsage } from '@/lib/parsers/types'
 import { formatUSD, formatTokenCount } from '@/lib/utils/format'
 import { useSessionCost } from './useSessionCost'
 import type { CostBreakdown } from './cost-estimation.types'
 
 interface CostEstimationPanelProps {
   tokensByModel: Record<string, TokenUsage>
+  /** Tokens excluding inherited history; when present, breakdowns show this session's own cost. */
+  ownTokensByModel?: Record<string, TokenUsage>
+  parentSession?: { sessionId: string; via: string }
+  /** Project search param for the parent session link. */
+  projectPath?: string
+  /** Claude Code's own reported cost, shown beside (never replacing) the estimate. */
+  claudeCodeCost?: ClaudeCodeCost
 }
 
-export function CostEstimationPanel({ tokensByModel }: CostEstimationPanelProps) {
-  const { cost, isLoading } = useSessionCost(tokensByModel)
+export function CostEstimationPanel({
+  tokensByModel,
+  ownTokensByModel,
+  parentSession,
+  projectPath,
+  claudeCodeCost,
+}: CostEstimationPanelProps) {
+  const { cost: ownCost, cacheWrite1h, isLoading } = useSessionCost(ownTokensByModel ?? tokensByModel)
+  const { cost: totalCost, isLoading: isTotalLoading } = useSessionCost(tokensByModel)
+  const hasInherited = ownTokensByModel !== undefined
+  // Every request inherited: own map is empty, so own cost is $0 rather than missing.
+  const cost: CostBreakdown | null =
+    ownCost ??
+    (hasInherited
+      ? { totalUSD: 0, byModel: {}, byCategory: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, webSearch: 0 } }
+      : null)
+  const parentLink = parentSession && (
+    <Link
+      to="/sessions/$sessionId"
+      params={{ sessionId: parentSession.sessionId }}
+      search={{ project: projectPath }}
+      className="font-mono text-brand-300 hover:underline"
+    >
+      {parentSession.sessionId.slice(0, 8)}
+    </Link>
+  )
 
-  if (isLoading) {
+  if (isLoading || isTotalLoading) {
     return (
       <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-4">
         <div className="h-6 w-32 animate-pulse rounded bg-gray-800" />
@@ -19,7 +50,7 @@ export function CostEstimationPanel({ tokensByModel }: CostEstimationPanelProps)
     )
   }
 
-  if (!cost || cost.totalUSD === 0) {
+  if (!cost || !totalCost || totalCost.totalUSD === 0) {
     return (
       <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-4">
         <h3 className="text-sm font-semibold text-gray-300">Cost Estimation</h3>
@@ -34,14 +65,52 @@ export function CostEstimationPanel({ tokensByModel }: CostEstimationPanelProps)
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold text-gray-300">Cost Estimation</h3>
         <span className="font-mono text-lg font-bold text-gray-100">
+          {hasInherited && (
+            <span className="mr-1 text-xs font-normal text-gray-400">This session</span>
+          )}
           ~{formatUSD(cost.totalUSD)}
         </span>
       </div>
+      {hasInherited && (
+        <div className="mt-1 space-y-0.5 text-right text-[10px] text-gray-500">
+          <p>
+            Including inherited history{' '}
+            <span className="font-mono text-gray-400">~{formatUSD(totalCost.totalUSD)}</span>
+          </p>
+          {parentLink && <p>Inherited from session {parentLink}</p>}
+        </div>
+      )}
+      {!hasInherited && parentLink && (
+        <p className="mt-1 text-right text-[10px] text-gray-500">
+          Started from session {parentLink}
+        </p>
+      )}
+      {claudeCodeCost && (
+        <div className="mt-1 space-y-0.5 text-right text-[10px] text-gray-500">
+          <p>
+            Claude Code reported{' '}
+            <span className="font-mono text-gray-400">{formatUSD(claudeCodeCost.totalUSD)}</span>
+            {claudeCodeCost.processCount > 1 && ` (${claudeCodeCost.processCount} processes)`}
+          </p>
+          {claudeCodeCost.sharedProcess && (
+            <p className="text-amber-400/80">
+              This Claude Code process also ran another session; its figure may include that
+              session&apos;s cost.
+            </p>
+          )}
+          {!claudeCodeCost.sharedProcess && claudeCodeCost.totalUSD < cost.totalUSD && (
+            <p className="text-amber-400/80">
+              Lower than the transcript estimate; Claude Code&apos;s figure may reset when its
+              process restarts.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Category breakdown */}
       <div className="mt-4">
         <p className="text-xs font-medium text-gray-400">By Category</p>
-        <CategoryBreakdown cost={cost} />
+        <CategoryBreakdown cost={cost} cacheWrite1h={cacheWrite1h} />
         <CostBar cost={cost} />
       </div>
 
@@ -67,12 +136,17 @@ export function CostEstimationPanel({ tokensByModel }: CostEstimationPanelProps)
   )
 }
 
-function CategoryBreakdown({ cost }: { cost: CostBreakdown }) {
+function CategoryBreakdown({ cost, cacheWrite1h }: { cost: CostBreakdown; cacheWrite1h: number }) {
   const categories = [
     { label: 'Input tokens', value: cost.byCategory.input, color: 'text-brand-400' },
     { label: 'Output tokens', value: cost.byCategory.output, color: 'text-emerald-400' },
     { label: 'Cache read', value: cost.byCategory.cacheRead, color: 'text-amber-400' },
-    { label: 'Cache write', value: cost.byCategory.cacheWrite, color: 'text-purple-400' },
+    {
+      label: 'Cache write (5 min)',
+      value: cost.byCategory.cacheWrite - cacheWrite1h,
+      color: 'text-purple-400',
+    },
+    { label: 'Cache write (1 hour)', value: cacheWrite1h, color: 'text-purple-400' },
   ]
 
   return (
@@ -142,14 +216,17 @@ function ModelBreakdown({ cost }: { cost: CostBreakdown }) {
               <span className="text-[10px] text-gray-500">
                 ({pct}%)
               </span>
-              <span className="text-[10px] text-gray-600">
+              <span
+                className="text-[10px] text-gray-600"
+                title="Input, output, cache read and cache write tokens"
+              >
                 {formatTokenCount(
                   model.tokens.inputTokens +
                     model.tokens.outputTokens +
                     model.tokens.cacheReadInputTokens +
                     model.tokens.cacheCreationInputTokens,
                 )}{' '}
-                tok
+                tok incl. cache
               </span>
             </div>
           </div>

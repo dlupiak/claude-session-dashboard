@@ -1,42 +1,45 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import {
   AreaChart,
   Area,
   ReferenceLine,
   ResponsiveContainer,
+  XAxis,
   YAxis,
   Tooltip,
 } from 'recharts'
-import type { ContextWindowData, TokenUsage } from '@/lib/parsers/types'
-import { formatTokenCount } from '@/lib/utils/format'
+import type { ContextWindowData, RequestRecord, TokenUsage } from '@/lib/parsers/types'
+import { formatDateTime, formatTokenCount } from '@/lib/utils/format'
+import { countByEffort } from './effort'
 
 interface Props {
   contextWindow: ContextWindowData | null
   tokens: TokenUsage
+  requests?: RequestRecord[]
 }
 
-export function ContextWindowPanel({ contextWindow, tokens }: Props) {
+export function ContextWindowPanel({ contextWindow, tokens, requests = [] }: Props) {
   const [showTokenDetails, setShowTokenDetails] = useState(false)
 
   if (!contextWindow) {
-    return <TokenFallback tokens={tokens} />
+    return <TokenFallback tokens={tokens} requests={requests} />
   }
 
   const {
     contextLimit,
     modelName,
-    systemOverhead,
+    firstRequestSize,
     currentContextSize,
     messagesEstimate,
     freeSpace,
-    autocompactBuffer,
     usagePercent,
     snapshots,
+    compactions,
+    autoCompactWindow,
   } = contextWindow
 
-  const systemPct = (systemOverhead / contextLimit) * 100
+  const systemPct = (firstRequestSize / contextLimit) * 100
   const messagesPct = (messagesEstimate / contextLimit) * 100
-  const bufferPct = (autocompactBuffer / contextLimit) * 100
   const freePct = Math.max(0, 100 - systemPct - messagesPct)
 
   const shortModel = modelName
@@ -75,34 +78,15 @@ export function ContextWindowPanel({ contextWindow, tokens }: Props) {
         <div
           className="bg-purple-500"
           style={{ width: `${systemPct}%` }}
-          title={`System: ~${formatTokenCount(systemOverhead)}`}
+          title={`First request: ~${formatTokenCount(firstRequestSize)}`}
         />
         <div
           className="bg-brand-500"
           style={{ width: `${messagesPct}%` }}
           title={`Messages: ~${formatTokenCount(messagesEstimate)}`}
         />
-        {/* Autocompact buffer shown as striped region within free space */}
         {freePct > 0 && (
-          <>
-            {freePct > bufferPct ? (
-              <>
-                <div
-                  className="bg-gray-700"
-                  style={{ width: `${freePct - bufferPct}%` }}
-                />
-                <div
-                  className="autocompact-stripe"
-                  style={{ width: `${Math.min(bufferPct, freePct)}%` }}
-                />
-              </>
-            ) : (
-              <div
-                className="autocompact-stripe"
-                style={{ width: `${freePct}%` }}
-              />
-            )}
-          </>
+          <div className="bg-gray-700" style={{ width: `${freePct}%` }} />
         )}
       </div>
 
@@ -125,8 +109,9 @@ export function ContextWindowPanel({ contextWindow, tokens }: Props) {
       {/* Category breakdown */}
       <div className="mt-3 space-y-1.5">
         <CategoryRow
-          label="System overhead"
-          value={systemOverhead}
+          label="First request"
+          title="System prompt, tools and the first user message"
+          value={firstRequestSize}
           total={contextLimit}
           color="bg-purple-500"
           prefix="~"
@@ -137,12 +122,6 @@ export function ContextWindowPanel({ contextWindow, tokens }: Props) {
           total={contextLimit}
           color="bg-brand-500"
           prefix="~"
-        />
-        <CategoryRow
-          label="Autocompact buffer"
-          value={autocompactBuffer}
-          total={contextLimit}
-          color="bg-amber-500"
         />
         <CategoryRow
           label="Free space"
@@ -164,6 +143,12 @@ export function ContextWindowPanel({ contextWindow, tokens }: Props) {
                   <stop offset="100%" stopColor="#d97757" stopOpacity={0.05} />
                 </linearGradient>
               </defs>
+              <XAxis
+                dataKey="turn"
+                type="number"
+                domain={['dataMin', 'dataMax']}
+                hide
+              />
               <YAxis
                 domain={[0, contextLimit]}
                 hide
@@ -184,12 +169,23 @@ export function ContextWindowPanel({ contextWindow, tokens }: Props) {
                 strokeDasharray="4 4"
                 strokeOpacity={0.5}
               />
-              <ReferenceLine
-                y={contextLimit - autocompactBuffer}
-                stroke="#f59e0b"
-                strokeDasharray="2 4"
-                strokeOpacity={0.3}
-              />
+              {autoCompactWindow !== undefined && autoCompactWindow < contextLimit && (
+                <ReferenceLine
+                  y={autoCompactWindow}
+                  stroke="#f59e0b"
+                  strokeDasharray="2 4"
+                  strokeOpacity={0.6}
+                />
+              )}
+              {compactions.map((c, i) => (
+                <ReferenceLine
+                  key={`${c.timestamp}-${i}`}
+                  x={c.turnIndex}
+                  stroke="#38bdf8"
+                  strokeDasharray="3 3"
+                  strokeOpacity={0.7}
+                />
+              ))}
               <Area
                 type="stepAfter"
                 dataKey="context"
@@ -203,6 +199,27 @@ export function ContextWindowPanel({ contextWindow, tokens }: Props) {
         </div>
       )}
 
+      {autoCompactWindow !== undefined && (
+        <p className="mt-1 text-[10px] text-gray-500">
+          Auto-compact window (settings):{' '}
+          <span className="font-mono text-amber-400">{formatTokenCount(autoCompactWindow)}</span>
+        </p>
+      )}
+
+      {compactions.length > 0 && (
+        <div className="mt-2">
+          <p className="text-[10px] text-gray-500">Compactions: {compactions.length}</p>
+          <ul className="mt-0.5 space-y-0.5">
+            {compactions.map((c, i) => (
+              <li key={`${c.timestamp}-${i}`} className="text-[10px] font-mono text-sky-400">
+                {c.trigger} · {formatTokenCount(c.preTokens)} → {formatTokenCount(c.postTokens)}
+                {c.timestamp && <span className="text-gray-500"> · {formatDateTime(c.timestamp)}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Collapsible token details */}
       <button
         onClick={() => setShowTokenDetails(!showTokenDetails)}
@@ -212,20 +229,7 @@ export function ContextWindowPanel({ contextWindow, tokens }: Props) {
         Token Details
       </button>
 
-      {showTokenDetails && <TokenBreakdown tokens={tokens} />}
-
-      <style>{`
-        .autocompact-stripe {
-          background: repeating-linear-gradient(
-            -45deg,
-            #78716c,
-            #78716c 2px,
-            #f59e0b 2px,
-            #f59e0b 4px
-          );
-          opacity: 0.4;
-        }
-      `}</style>
+      {showTokenDetails && <TokenBreakdown tokens={tokens} requests={requests} />}
     </div>
   )
 }
@@ -236,8 +240,10 @@ function CategoryRow({
   total,
   color,
   prefix = '',
+  title,
 }: {
   label: string
+  title?: string
   value: number
   total: number
   color: string
@@ -246,7 +252,7 @@ function CategoryRow({
   const pct = Math.max(0, Math.min(100, (value / total) * 100))
   return (
     <div className="flex items-center gap-2">
-      <span className="w-32 text-xs text-gray-400 shrink-0">{label}</span>
+      <span className="w-32 text-xs text-gray-400 shrink-0" title={title}>{label}</span>
       <span className="w-16 text-right text-xs font-mono text-gray-300 shrink-0">
         {prefix}{formatTokenCount(value)}
       </span>
@@ -260,7 +266,7 @@ function CategoryRow({
   )
 }
 
-function TokenBreakdown({ tokens }: { tokens: TokenUsage }) {
+function TokenBreakdown({ tokens, requests }: { tokens: TokenUsage; requests: RequestRecord[] }) {
   const allTotal =
     tokens.inputTokens +
     tokens.outputTokens +
@@ -277,13 +283,17 @@ function TokenBreakdown({ tokens }: { tokens: TokenUsage }) {
   return (
     <div className="mt-2 space-y-1.5">
       {items.map((item) => (
-        <div key={item.label} className="flex items-center justify-between">
-          <span className="text-xs text-gray-400">{item.label}</span>
-          <span className="text-xs font-mono text-gray-300">
-            {formatTokenCount(item.value)}
-          </span>
-        </div>
+        <Fragment key={item.label}>
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-gray-400">{item.label}</span>
+            <span className="text-xs font-mono text-gray-300">
+              {formatTokenCount(item.value)}
+            </span>
+          </div>
+          {item.label === 'Output' && <ThinkingRow tokens={tokens} />}
+        </Fragment>
       ))}
+      <EffortRow requests={requests} />
       {allTotal > 0 && (
         <div className="flex h-2 overflow-hidden rounded-full bg-gray-800">
           {items
@@ -301,7 +311,7 @@ function TokenBreakdown({ tokens }: { tokens: TokenUsage }) {
   )
 }
 
-function TokenFallback({ tokens }: { tokens: TokenUsage }) {
+function TokenFallback({ tokens, requests }: { tokens: TokenUsage; requests: RequestRecord[] }) {
   const activeTotal = tokens.inputTokens + tokens.outputTokens
   const allTotal =
     activeTotal +
@@ -326,13 +336,17 @@ function TokenFallback({ tokens }: { tokens: TokenUsage }) {
       </p>
       <div className="mt-3 space-y-2">
         {items.map((item) => (
-          <div key={item.label} className="flex items-center justify-between">
-            <span className="text-xs text-gray-400">{item.label}</span>
-            <span className={`text-xs font-mono ${item.color}`}>
-              {formatTokenCount(item.value)}
-            </span>
-          </div>
+          <Fragment key={item.label}>
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-gray-400">{item.label}</span>
+              <span className={`text-xs font-mono ${item.color}`}>
+                {formatTokenCount(item.value)}
+              </span>
+            </div>
+            {item.label === 'Output' && <ThinkingRow tokens={tokens} />}
+          </Fragment>
         ))}
+        <EffortRow requests={requests} />
       </div>
       {allTotal > 0 && (
         <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-gray-800">
@@ -347,6 +361,40 @@ function TokenFallback({ tokens }: { tokens: TokenUsage }) {
             ))}
         </div>
       )}
+    </div>
+  )
+}
+
+function ThinkingRow({ tokens }: { tokens: TokenUsage }) {
+  const thinking = tokens.thinkingTokens ?? 0
+  if (thinking <= 0) return null
+  const pct = tokens.outputTokens > 0 ? Math.round((thinking / tokens.outputTokens) * 100) : 0
+  return (
+    <div className="flex items-center justify-between pl-3">
+      <span className="text-[10px] text-gray-500">of which thinking</span>
+      <span className="text-[10px] font-mono text-gray-500">
+        {formatTokenCount(thinking)} ({pct}% of output)
+      </span>
+    </div>
+  )
+}
+
+function EffortRow({ requests }: { requests: RequestRecord[] }) {
+  const efforts = countByEffort(requests)
+  if (efforts.length === 0) return null
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-xs text-gray-400">Effort per request</span>
+      <span className="flex flex-wrap justify-end gap-1">
+        {efforts.map(({ effort, count }) => (
+          <span
+            key={effort}
+            className="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] font-mono text-gray-400"
+          >
+            {effort} {count}
+          </span>
+        ))}
+      </span>
     </div>
   )
 }

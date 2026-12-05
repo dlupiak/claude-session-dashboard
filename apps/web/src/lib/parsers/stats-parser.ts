@@ -3,25 +3,15 @@ import { getStatsPath, getStatsPathFor, getDataSources } from '../utils/claude-p
 import type { DataSource } from '../utils/claude-path'
 import { readDiskCache, writeDiskCache } from '../cache/disk-cache'
 import { StatsCacheSchema, type StatsCache } from './types'
-import type { DailyModelUsage, ModelUsage, SessionDetail, SessionSummary, TokenUsage } from './types'
+import type { DailyActivity, DailyModelUsage, ModelUsage, RequestRecord, TokenUsage } from './types'
+import { sumRequestTokensByModel } from './session-parser'
+import { loadLedgerOrEmpty, type Ledger } from './request-ledger'
+import { clipDurationMs, isDayInRange, isSessionInRange, toLocalDay } from '@/lib/filters/time-range'
+import type { ResolvedTimeRange } from '@/lib/filters/time-range'
 
 type ModelUsageEntry = ModelUsage[string]
-import { scanAllSessionsWithPaths, type SessionSummaryWithPath } from '@/lib/scanner/session-scanner'
-import { parseDetail, subtractTokens } from '@/lib/parsers/session-parser'
 
 let cachedStats: { mtimeMs: number; data: StatsCache } | null = null
-
-/** Cache for the merged (stats + recent sessions) result to avoid re-scanning on every request */
-let mergedCache: { mtimeMs: number; mergedAt: number; data: StatsCache } | null = null
-const MERGE_STALENESS_MS = 60_000 // re-scan at most every 60 seconds
-
-function getTodayDateString(): string {
-  return new Date().toISOString().split('T')[0]
-}
-
-function extractDateString(isoOrDate: string): string {
-  return isoOrDate.split('T')[0]
-}
 
 export function emptyModelUsage(): ModelUsageEntry {
   return { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, apiCalls: 0 }
@@ -56,82 +46,50 @@ function addDailyModelUsage(
   daily.set(date, day)
 }
 
-/**
- * Copy of detail.tokensByModel minus requests already counted by an earlier session.
- * Forked/resumed sessions copy prior assistant lines (same requestId) into a new JSONL,
- * so cross-session aggregates must count each requestId once. Adds new ids to `seen`.
- */
-export function dedupedTokensByModel(detail: SessionDetail, seen: Set<string>): Record<string, TokenUsage> {
-  const result: Record<string, TokenUsage> = {}
-  for (const [model, usage] of Object.entries(detail.tokensByModel)) result[model] = { ...usage }
-  const sessionIds = new Set<string>()
-  for (const turn of detail.turns) {
-    if (!turn.requestId || !turn.tokens) continue
-    if (seen.has(turn.requestId)) {
-      if (turn.model && result[turn.model]) subtractTokens(result[turn.model], turn.tokens)
-    } else {
-      sessionIds.add(turn.requestId)
-    }
-  }
-  for (const id of sessionIds) seen.add(id)
-  for (const [model, u] of Object.entries(result)) {
-    if (!u.apiCalls && !u.inputTokens && !u.outputTokens && !u.cacheReadInputTokens && !u.cacheCreationInputTokens) {
-      delete result[model]
-    }
-  }
-  return result
-}
-
-/** Sessions in startedAt order so the earliest session owns a shared requestId. */
-function byStartedAt<T extends SessionSummary>(sessions: T[]): T[] {
-  return [...sessions].sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0))
-}
-
 function toDailyModelUsageArray(daily: Map<string, Record<string, ModelUsageEntry>>): DailyModelUsage[] {
   return Array.from(daily.entries())
     .map(([date, usageByModel]) => ({ date, usageByModel }))
     .sort((a, b) => (a.date < b.date ? -1 : 1))
 }
 
-export async function parseStats(): Promise<StatsCache | null> {
+/** Claude Code's ~/.claude/stats-cache.json (memory + disk cache). Null when missing or invalid. */
+export async function readStatsCacheFile(): Promise<StatsCache | null> {
   const statsPath = getStatsPath()
-
   const stat = await fs.promises.stat(statsPath).catch(() => null)
-  if (!stat) {
-    // No precomputed stats file available — compute a minimal fallback from sessions
-    try {
-      const computed = await computeStatsFromSessions()
-      return computed
-    } catch {
-      return null
-    }
-  }
+  if (!stat) return null
 
   // Tier 1: in-memory mtime cache
-  if (cachedStats && cachedStats.mtimeMs === stat.mtimeMs) {
-    return maybeEnrichWithRecentSessions(cachedStats.data, stat.mtimeMs)
-  }
+  if (cachedStats && cachedStats.mtimeMs === stat.mtimeMs) return cachedStats.data
 
   // Tier 2: disk cache
   const diskResult = readDiskCache('stats', stat.mtimeMs, StatsCacheSchema)
   if (diskResult) {
     cachedStats = { mtimeMs: stat.mtimeMs, data: diskResult }
-    return maybeEnrichWithRecentSessions(diskResult, stat.mtimeMs)
+    return diskResult
   }
 
   // Tier 3: full parse from source
   try {
     const raw = await fs.promises.readFile(statsPath, 'utf-8')
-    const parsed = JSON.parse(raw)
-    const result = StatsCacheSchema.parse(parsed)
-
+    const result = StatsCacheSchema.parse(JSON.parse(raw))
     writeDiskCache('stats', statsPath, stat.mtimeMs, result)
     cachedStats = { mtimeMs: stat.mtimeMs, data: result }
-    return maybeEnrichWithRecentSessions(result, stat.mtimeMs)
+    return result
   } catch {
-    // If the stats file is malformed or fails validation, fall back to computing
-    const computed = await computeStatsFromSessions()
-    return computed
+    return null
+  }
+}
+
+/** All-time stats: stats-cache.json days plus ledger activity after its lastComputedDate. */
+export async function parseStats(): Promise<StatsCache | null> {
+  return computeStats(await readStatsCacheFile(), await loadLedgerOrEmpty(), null)
+}
+
+async function computeFromLedgerOnly(): Promise<StatsCache | null> {
+  try {
+    return computeStats(null, await loadLedgerOrEmpty(), null)
+  } catch {
+    return null
   }
 }
 
@@ -144,13 +102,7 @@ export async function parseStatsFrom(source: DataSource): Promise<StatsCache | n
   const statsPath = getStatsPathFor(source)
 
   const stat = await fs.promises.stat(statsPath).catch(() => null)
-  if (!stat) {
-    try {
-      return await computeStatsFromSessions()
-    } catch {
-      return null
-    }
-  }
+  if (!stat) return computeFromLedgerOnly()
 
   // Tier 1: disk cache (keyed by source path)
   const diskResult = readDiskCache(`stats-${source.id}`, stat.mtimeMs, StatsCacheSchema)
@@ -167,8 +119,7 @@ export async function parseStatsFrom(source: DataSource): Promise<StatsCache | n
     writeDiskCache(`stats-${source.id}`, statsPath, stat.mtimeMs, result)
     return result
   } catch {
-    const computed = await computeStatsFromSessions()
-    return computed
+    return computeFromLedgerOnly()
   }
 }
 
@@ -193,233 +144,14 @@ export async function parseStatsMultiSource(): Promise<StatsCache | null> {
   return mergeStatsCaches(validCaches)
 }
 
-/**
- * If stats data is stale (lastComputedDate is before today), merge in recent sessions.
- * Uses a 60-second in-memory cache to avoid re-scanning on every request.
- */
-async function maybeEnrichWithRecentSessions(
-  stats: StatsCache,
-  mtimeMs: number,
-): Promise<StatsCache> {
-  const today = getTodayDateString()
-  const lastComputed = extractDateString(stats.lastComputedDate)
-
-  // Stats are up-to-date, no enrichment needed
-  if (lastComputed >= today) {
-    return stats
-  }
-
-  // Check merge cache: same file mtime and merged recently enough
-  if (
-    mergedCache &&
-    mergedCache.mtimeMs === mtimeMs &&
-    Date.now() - mergedCache.mergedAt < MERGE_STALENESS_MS
-  ) {
-    return mergedCache.data
-  }
-
-  // Merge recent sessions
-  try {
-    const merged = await mergeRecentSessions(stats)
-    mergedCache = { mtimeMs, mergedAt: Date.now(), data: merged }
-    return merged
-  } catch {
-    // If merge fails, return original stats rather than nothing
-    return stats
-  }
-}
-
-/**
- * Parse full session details in batches to limit concurrent file reads.
- * Returns a map of sessionId -> SessionDetail for sessions that parsed successfully.
- */
-async function parseDetailsInBatches(
-  sessions: SessionSummaryWithPath[],
-  batchSize: number = 10,
-): Promise<Map<string, SessionDetail>> {
-  const results = new Map<string, SessionDetail>()
-
-  for (let i = 0; i < sessions.length; i += batchSize) {
-    const batch = sessions.slice(i, i + batchSize)
-    const details = await Promise.all(
-      batch.map(async (s) => {
-        try {
-          return {
-            sessionId: s.sessionId,
-            detail: await parseDetail(
-              s.filePath, s.sessionId, s.projectPath, s.projectName,
-            ),
-          }
-        } catch {
-          return null // Skip sessions that fail to parse
-        }
-      }),
-    )
-
-    for (const result of details) {
-      if (result) results.set(result.sessionId, result.detail)
-    }
-  }
-
-  return results
-}
-
-/**
- * Scans all sessions, finds those with activity after the stats' lastComputedDate,
- * parses full details for accurate token/tool data, and merges into the stats result.
- */
-async function mergeRecentSessions(stats: StatsCache): Promise<StatsCache> {
-  const summaries = await scanAllSessionsWithPaths()
-  const cutoffDate = extractDateString(stats.lastComputedDate)
-
-  // Filter to sessions active after the cutoff date
-  const recentSessions = summaries.filter((s) => {
-    const sessionDate = extractDateString(s.lastActiveAt ?? s.startedAt)
-    return sessionDate > cutoffDate
-  })
-
-  if (recentSessions.length === 0) {
-    return stats
-  }
-
-  // Parse full details for recent sessions (batched, max 10 concurrent)
-  const detailMap = await parseDetailsInBatches(recentSessions)
-
-  // Build a mutable copy of dailyActivity keyed by date
-  const activityMap = new Map<string, { messageCount: number; sessionCount: number; toolCallCount: number }>()
-  for (const entry of stats.dailyActivity) {
-    activityMap.set(entry.date, {
-      messageCount: entry.messageCount,
-      sessionCount: entry.sessionCount,
-      toolCallCount: entry.toolCallCount,
-    })
-  }
-
-  // Build a mutable copy of dailyModelTokens keyed by date
-  const modelTokensMap = new Map<string, Record<string, number>>()
-  for (const entry of stats.dailyModelTokens) {
-    modelTokensMap.set(entry.date, { ...entry.tokensByModel })
-  }
-
-  // Build a mutable copy of hourCounts
-  const hourCounts: Record<string, number> = { ...stats.hourCounts }
-
-  // Deep copy existing modelUsage for enrichment
-  const modelUsage: Record<string, ModelUsageEntry> = {}
-  for (const [model, usage] of Object.entries(stats.modelUsage)) {
-    modelUsage[model] = { ...usage }
-  }
-
-  // Per-day per-model usage, seeded from any existing entries
-  const dailyUsageMap = new Map<string, Record<string, ModelUsageEntry>>()
-  for (const entry of stats.dailyModelUsage ?? []) {
-    addDailyModelUsage(dailyUsageMap, entry.date, entry.usageByModel)
-  }
-
-  // Track new totals
-  let additionalMessages = 0
-  const additionalSessions = recentSessions.length
-  let longestSession = { ...stats.longestSession }
-  const existingSessionCount = stats.totalSessions
-
-  const seenRequestIds = new Set<string>()
-  for (const s of byStartedAt(recentSessions)) {
-    const date = extractDateString(s.lastActiveAt ?? s.startedAt)
-    const detail = detailMap.get(s.sessionId)
-
-    const cur = activityMap.get(date) ?? { messageCount: 0, sessionCount: 0, toolCallCount: 0 }
-    cur.sessionCount += 1
-
-    if (detail) {
-      // Use accurate data from full parse
-      cur.messageCount += detail.turns.length
-      cur.toolCallCount += Object.values(detail.toolFrequency)
-        .reduce((sum, n) => sum + n, 0)
-
-      // Populate dailyModelTokens with input+output tokens (matches stats-cache methodology;
-      // cache tokens are excluded from daily totals but included in modelUsage aggregate)
-      const tokensByModel = dedupedTokensByModel(detail, seenRequestIds)
-      const dayTokens = modelTokensMap.get(date) ?? {}
-      for (const [model, usage] of Object.entries(tokensByModel)) {
-        const total = usage.inputTokens + usage.outputTokens
-        dayTokens[model] = (dayTokens[model] ?? 0) + total
-      }
-      modelTokensMap.set(date, dayTokens)
-
-      // Update aggregate modelUsage with per-category breakdown
-      for (const [model, usage] of Object.entries(tokensByModel)) {
-        addModelUsage((modelUsage[model] ??= emptyModelUsage()), usage)
-      }
-      addDailyModelUsage(dailyUsageMap, date, tokensByModel)
-
-      additionalMessages += detail.turns.length
-    } else {
-      // Fallback: use summary data if parseDetail() failed for this session
-      cur.messageCount += s.messageCount
-      additionalMessages += s.messageCount
-
-      if (!modelTokensMap.has(date)) {
-        modelTokensMap.set(date, {})
-      }
-    }
-
-    activityMap.set(date, cur)
-
-    // Update hourCounts from session timestamps
-    updateHourCounts(hourCounts, s)
-
-    // Check if this session is the longest
-    if (s.durationMs > longestSession.duration) {
-      longestSession = {
-        sessionId: s.sessionId,
-        duration: s.durationMs,
-        messageCount: detail?.turns.length ?? s.messageCount,
-        timestamp: s.lastActiveAt ?? s.startedAt,
-      }
-    }
-  }
-
-  // Rebuild sorted dailyActivity
-  const dailyActivity = Array.from(activityMap.entries())
-    .map(([date, v]) => ({
-      date,
-      messageCount: v.messageCount,
-      sessionCount: v.sessionCount,
-      toolCallCount: v.toolCallCount,
-    }))
-    .sort((a, b) => (a.date < b.date ? -1 : 1))
-
-  // Rebuild sorted dailyModelTokens
-  const dailyModelTokens = Array.from(modelTokensMap.entries())
-    .map(([date, tokensByModel]) => ({ date, tokensByModel }))
-    .sort((a, b) => (a.date < b.date ? -1 : 1))
-
-  return {
-    ...stats,
-    dailyActivity,
-    dailyModelTokens,
-    dailyModelUsage: toDailyModelUsageArray(dailyUsageMap),
-    modelUsage,
-    totalSessions: existingSessionCount + additionalSessions,
-    totalMessages: stats.totalMessages + additionalMessages,
-    longestSession,
-    hourCounts,
-  }
-}
-
-/** Extract hour from session timestamps and increment hourCounts */
-export function updateHourCounts(hourCounts: Record<string, number>, session: SessionSummary): void {
-  // Use startedAt for the hour bucket
+/** Extract the local hour of startedAt and increment hourCounts */
+export function updateHourCounts(hourCounts: Record<string, number>, session: { startedAt: string }): void {
   const startedAt = session.startedAt
   if (!startedAt) return
 
-  try {
-    const date = new Date(startedAt)
-    const hour = date.getHours().toString()
-    hourCounts[hour] = (hourCounts[hour] ?? 0) + 1
-  } catch {
-    // Ignore malformed timestamps
-  }
+  const hour = new Date(startedAt).getHours()
+  if (Number.isNaN(hour)) return
+  hourCounts[String(hour)] = (hourCounts[String(hour)] ?? 0) + 1
 }
 
 /**
@@ -549,107 +281,194 @@ export function mergeStatsCaches(caches: StatsCache[]): StatsCache | null {
   }
 }
 
+// --- Stats from stats-cache.json + request ledger ---
+
+export interface RangeCoverage {
+  /** Distinct in-range dates present in dailyActivity ∪ dailyModelTokens */
+  activeDays: number
+  /** Of activeDays, dates present in dailyModelUsage */
+  daysWithModelBreakdown: number
+  /** Σ dailyModelTokens totals on in-range dates lacking dailyModelUsage */
+  tokensWithoutBreakdown: number
+}
+
+export type RangedStats = StatsCache & { rangeCoverage?: RangeCoverage }
+
+interface DayBucket {
+  messageCount: number
+  toolCallCount: number
+  sessions: Set<string>
+  requests: RequestRecord[]
+}
+
+const EMPTY_LONGEST: StatsCache['longestSession'] = { sessionId: '', duration: 0, messageCount: 0, timestamp: '' }
+
+function inRange(ts: number, range: ResolvedTimeRange | null): boolean {
+  return !range || (range.startMs <= ts && ts <= range.endMs)
+}
+
+/** Used ledger messages/requests grouped by local day. */
+function bucketLedger(ledger: Ledger, isUsed: (ts: number) => boolean): Map<string, DayBucket> {
+  const days = new Map<string, DayBucket>()
+  const bucket = (ts: number, sessionId: string): DayBucket => {
+    const day = toLocalDay(ts)
+    let b = days.get(day)
+    if (!b) days.set(day, (b = { messageCount: 0, toolCallCount: 0, sessions: new Set(), requests: [] }))
+    b.sessions.add(sessionId)
+    return b
+  }
+  for (const m of ledger.messages) {
+    if (!isUsed(m.ts)) continue
+    const b = bucket(m.ts, m.sessionId)
+    b.messageCount += 1
+    b.toolCallCount += m.toolCalls
+  }
+  for (const r of ledger.requests) {
+    const ts = Date.parse(r.timestamp)
+    if (isUsed(ts)) bucket(ts, r.sessionId).requests.push(r)
+  }
+  return days
+}
+
+function byDate<V>(map: Map<string, V>): [string, V][] {
+  return [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+}
+
+function computeCoverage(
+  dailyActivity: DailyActivity[],
+  dailyModelTokens: StatsCache['dailyModelTokens'],
+  dailyModelUsage: DailyModelUsage[],
+): RangeCoverage {
+  const breakdownDays = new Set(dailyModelUsage.map((d) => d.date))
+  const activeDays = new Set([...dailyActivity, ...dailyModelTokens].map((d) => d.date))
+  const tokensWithoutBreakdown = dailyModelTokens
+    .filter((d) => !breakdownDays.has(d.date))
+    .reduce((sum, d) => sum + Object.values(d.tokensByModel).reduce((a, b) => a + b, 0), 0)
+  return {
+    activeDays: activeDays.size,
+    daysWithModelBreakdown: [...activeDays].filter((d) => breakdownDays.has(d)).length,
+    tokensWithoutBreakdown,
+  }
+}
+
+/** totalSessions / hourCounts / longestSession from ledger sessions (+ base when unranged). */
+function sessionStats(
+  base: StatsCache | null,
+  ledger: Ledger,
+  range: ResolvedTimeRange | null,
+  cutoff: string | null,
+): Pick<StatsCache, 'totalSessions' | 'hourCounts' | 'longestSession'> {
+  const sessions = range
+    ? ledger.sessions.filter((s) => isSessionInRange(s, range))
+    : ledger.sessions.filter((s) => cutoff === null || toLocalDay(Date.parse(s.startedAt)) > cutoff)
+  const hourCounts: Record<string, number> = range ? {} : { ...base?.hourCounts }
+  let longestSession = range ? EMPTY_LONGEST : (base?.longestSession ?? EMPTY_LONGEST)
+
+  for (const s of sessions) {
+    updateHourCounts(hourCounts, s)
+    const duration = clipDurationMs(s, range)
+    if (duration > longestSession.duration) {
+      longestSession = {
+        sessionId: s.sessionId,
+        duration,
+        messageCount: s.messages.filter((m) => inRange(m.ts, range)).length,
+        timestamp: s.lastActiveAt,
+      }
+    }
+  }
+
+  const totalSessions = range ? sessions.length : (base?.totalSessions ?? 0) + sessions.length
+  return { totalSessions, hourCounts, longestSession }
+}
+
 /**
- * Compute stats from scratch by scanning all sessions and parsing full details.
- * Used as a fallback when ~/.claude/stats-cache.json does not exist.
+ * Stats from Claude Code's stats-cache.json (`base`, days ≤ its lastComputedDate) plus
+ * ledger messages/requests after that day, bucketed by local day. Ledger items are
+ * filtered by timestamp, base days by date. Ranged modelUsage is rebuilt only from
+ * in-range dailyModelUsage (base days without a per-type split are excluded, never
+ * estimated). Pure: does not mutate input.
  */
-async function computeStatsFromSessions(): Promise<StatsCache | null> {
-  try {
-    const summaries = await scanAllSessionsWithPaths()
+export function computeStats(
+  base: StatsCache | null,
+  ledger: Ledger,
+  range: ResolvedTimeRange | null,
+): RangedStats | null {
+  if (!base && ledger.sessions.length === 0) return null
 
-    // Parse full details for token and tool data
-    const detailMap = await parseDetailsInBatches(summaries)
+  const cutoff = base ? base.lastComputedDate.slice(0, 10) : null
+  const isUsed = (ts: number) =>
+    Number.isFinite(ts) && (cutoff === null || toLocalDay(ts) > cutoff) && inRange(ts, range)
+  // Base days after the cutoff would double count ledger items; never use them.
+  const baseDays = <T extends { date: string }>(items: T[] | undefined): T[] =>
+    (items ?? []).filter(
+      (d) => (cutoff === null || d.date <= cutoff) && (!range || isDayInRange(d.date, range)),
+    )
 
-    // Group by date and aggregate
-    const activityMap = new Map<string, { messageCount: number; sessionCount: number; toolCallCount: number }>()
-    const modelTokensMap = new Map<string, Record<string, number>>()
-    const modelUsage: Record<string, ModelUsageEntry> = {}
-    const dailyUsageMap = new Map<string, Record<string, ModelUsageEntry>>()
-    const hourCounts: Record<string, number> = {}
-    let totalMessages = 0
-    let longestSession = { sessionId: '', duration: 0, messageCount: 0, timestamp: '' }
-    let firstSessionDate: string | null = null
+  const activityMap = new Map<string, Omit<DailyActivity, 'date'>>()
+  const tokensMap = new Map<string, Record<string, number>>()
+  const usageMap = new Map<string, Record<string, ModelUsageEntry>>()
+  const addActivity = (date: string, a: Omit<DailyActivity, 'date'>) => {
+    const cur = activityMap.get(date) ?? { messageCount: 0, sessionCount: 0, toolCallCount: 0 }
+    cur.messageCount += a.messageCount
+    cur.sessionCount += a.sessionCount
+    cur.toolCallCount += a.toolCallCount
+    activityMap.set(date, cur)
+  }
+  const addTokens = (date: string, tokensByModel: Record<string, number>) => {
+    const cur = tokensMap.get(date) ?? {}
+    for (const [model, n] of Object.entries(tokensByModel)) cur[model] = (cur[model] ?? 0) + n
+    tokensMap.set(date, cur)
+  }
 
-    const seenRequestIds = new Set<string>()
-    for (const s of byStartedAt(summaries)) {
-      const d = (s.lastActiveAt ?? s.startedAt).split('T')[0]
-      const detail = detailMap.get(s.sessionId)
+  for (const d of baseDays(base?.dailyActivity)) addActivity(d.date, d)
+  for (const d of baseDays(base?.dailyModelTokens)) addTokens(d.date, d.tokensByModel)
+  for (const d of baseDays(base?.dailyModelUsage)) addDailyModelUsage(usageMap, d.date, d.usageByModel)
 
-      const cur = activityMap.get(d) ?? { messageCount: 0, sessionCount: 0, toolCallCount: 0 }
-      cur.sessionCount += 1
+  const ledgerUsage: Record<string, TokenUsage>[] = []
+  for (const [date, b] of bucketLedger(ledger, isUsed)) {
+    addActivity(date, { messageCount: b.messageCount, sessionCount: b.sessions.size, toolCallCount: b.toolCallCount })
+    const byModel = sumRequestTokensByModel(b.requests)
+    ledgerUsage.push(byModel)
+    addDailyModelUsage(usageMap, date, byModel)
+    addTokens(date, Object.fromEntries(Object.entries(byModel).map(([m, u]) => [m, u.inputTokens + u.outputTokens])))
+  }
 
-      if (detail) {
-        cur.messageCount += detail.turns.length
-        cur.toolCallCount += Object.values(detail.toolFrequency)
-          .reduce((sum, n) => sum + n, 0)
-        totalMessages += detail.turns.length
+  const dailyActivity = byDate(activityMap).map(([date, a]) => ({ date, ...a }))
+  const dailyModelTokens = byDate(tokensMap).map(([date, tokensByModel]) => ({ date, tokensByModel }))
+  const dailyModelUsage = toDailyModelUsageArray(usageMap)
 
-        // Per-day model tokens (input+output only, matching stats-cache methodology)
-        const tokensByModel = dedupedTokensByModel(detail, seenRequestIds)
-        const dayTokens = modelTokensMap.get(d) ?? {}
-        for (const [model, usage] of Object.entries(tokensByModel)) {
-          const total = usage.inputTokens + usage.outputTokens
-          dayTokens[model] = (dayTokens[model] ?? 0) + total
-        }
-        modelTokensMap.set(d, dayTokens)
-
-        // Aggregate model usage
-        for (const [model, usage] of Object.entries(tokensByModel)) {
-          addModelUsage((modelUsage[model] ??= emptyModelUsage()), usage)
-        }
-        addDailyModelUsage(dailyUsageMap, d, tokensByModel)
-      } else {
-        // Fallback: use summary data if parseDetail() failed
-        cur.messageCount += s.messageCount
-        totalMessages += s.messageCount
-        if (!modelTokensMap.has(d)) modelTokensMap.set(d, {})
-      }
-
-      activityMap.set(d, cur)
-      updateHourCounts(hourCounts, s)
-
-      const msgCount = detail?.turns.length ?? s.messageCount
-      if (s.durationMs > longestSession.duration) {
-        longestSession = {
-          sessionId: s.sessionId,
-          duration: s.durationMs,
-          messageCount: msgCount,
-          timestamp: s.lastActiveAt ?? s.startedAt,
-        }
-      }
-
-      if (!firstSessionDate || s.startedAt < firstSessionDate) {
-        firstSessionDate = s.startedAt
+  const modelUsage: ModelUsage = {}
+  if (range) {
+    for (const day of dailyModelUsage) {
+      for (const [model, usage] of Object.entries(day.usageByModel)) {
+        addModelUsage((modelUsage[model] ??= emptyModelUsage()), usage)
       }
     }
-
-    const dailyActivity = Array.from(activityMap.entries())
-      .map(([date, v]) => ({ date, ...v }))
-      .sort((a, b) => (a.date < b.date ? -1 : 1))
-
-    const dailyModelTokens = Array.from(modelTokensMap.entries())
-      .map(([date, tokensByModel]) => ({ date, tokensByModel }))
-      .sort((a, b) => (a.date < b.date ? -1 : 1))
-
-    return {
-      version: 1,
-      lastComputedDate: new Date().toISOString(),
-      dailyActivity,
-      dailyModelTokens,
-      dailyModelUsage: toDailyModelUsageArray(dailyUsageMap),
-      modelUsage,
-      totalSessions: summaries.length,
-      totalMessages,
-      longestSession: {
-        sessionId: longestSession.sessionId,
-        duration: longestSession.duration,
-        messageCount: longestSession.messageCount,
-        timestamp: longestSession.timestamp || new Date().toISOString(),
-      },
-      firstSessionDate: firstSessionDate ?? new Date().toISOString(),
-      hourCounts,
+  } else {
+    for (const [model, usage] of Object.entries(base?.modelUsage ?? {})) modelUsage[model] = { ...usage }
+    for (const byModel of ledgerUsage) {
+      for (const [model, usage] of Object.entries(byModel)) {
+        addModelUsage((modelUsage[model] ??= emptyModelUsage()), usage)
+      }
     }
-  } catch {
-    return null
+  }
+
+  const speculation = base?.totalSpeculationTimeSavedMs
+  return {
+    version: base?.version ?? 1,
+    lastComputedDate: base?.lastComputedDate ?? new Date().toISOString(),
+    firstSessionDate: base?.firstSessionDate ?? ledger.sessions[0]?.startedAt ?? new Date().toISOString(),
+    dailyActivity,
+    dailyModelTokens,
+    dailyModelUsage,
+    modelUsage,
+    // Unranged: keep the base total (its dailyActivity may not add up to it) plus post-cutoff days.
+    totalMessages: dailyActivity.reduce(
+      (sum, d) => sum + (!range && base && cutoff && d.date <= cutoff ? 0 : d.messageCount),
+      !range && base ? base.totalMessages : 0,
+    ),
+    ...sessionStats(base, ledger, range, cutoff),
+    ...(!range && speculation !== undefined ? { totalSpeculationTimeSavedMs: speculation } : {}),
+    ...(range ? { rangeCoverage: computeCoverage(dailyActivity, dailyModelTokens, dailyModelUsage) } : {}),
   }
 }
