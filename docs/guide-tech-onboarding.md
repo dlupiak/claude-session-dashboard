@@ -385,7 +385,6 @@ Claude stores session data as JSONL (JSON Lines). Custom parsers extract structu
 **Key files:**
 - `lib/parsers/session-parser.ts` — head/tail and full streaming parsers
 - `lib/parsers/stats-parser.ts` — aggregated stats
-- `lib/parsers/history-parser.ts` — history file parser
 - `lib/parsers/types.ts` — Zod schemas + TypeScript types
 
 ### Disk Cache

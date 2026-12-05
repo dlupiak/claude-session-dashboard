@@ -216,15 +216,6 @@ export type DailyModelTokens = z.infer<typeof DailyModelTokensSchema>
 export type ModelUsage = z.infer<typeof ModelUsageSchema>
 export type DailyModelUsage = z.infer<typeof DailyModelUsageSchema>
 
-// --- History (from ~/.claude/history.jsonl) ---
-
-export interface HistoryEntry {
-  display: string
-  timestamp: number
-  project: string
-  sessionId: string
-}
-
 // --- JSONL message types (raw file format) ---
 
 /**
