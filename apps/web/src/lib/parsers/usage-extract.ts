@@ -153,3 +153,29 @@ export function parseContextSnapshot(msg: RawJsonlMessage, contentText: string):
     return null
   }
 }
+
+/**
+ * Added/removed lines of an Edit/Write/MultiEdit `toolUseResult`, decided by shape (no tool-name filter).
+ * A Write create carries `structuredPatch: []`, so `create` + `content` is checked first. Null when not an edit result.
+ */
+export function countPatchLines(toolUseResult: unknown): { added: number; removed: number } | null {
+  if (typeof toolUseResult !== 'object' || toolUseResult === null) return null
+  const r = toolUseResult as { type?: unknown; content?: unknown; structuredPatch?: unknown }
+  if (r.type === 'create' && typeof r.content === 'string') {
+    const c = r.content
+    return { added: c === '' ? 0 : c.split('\n').length - (c.endsWith('\n') ? 1 : 0), removed: 0 }
+  }
+  if (!Array.isArray(r.structuredPatch)) return null
+  let added = 0
+  let removed = 0
+  for (const hunk of r.structuredPatch as unknown[]) {
+    const lines = (hunk as { lines?: unknown } | null)?.lines
+    if (!Array.isArray(lines)) continue
+    for (const l of lines) {
+      if (typeof l !== 'string' || l.startsWith('+++ ') || l.startsWith('--- ')) continue
+      if (l.startsWith('+')) added++
+      else if (l.startsWith('-')) removed++
+    }
+  }
+  return { added, removed }
+}

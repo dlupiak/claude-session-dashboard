@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseContextSnapshot, parseTokenCell } from './usage-extract'
+import { countPatchLines, parseContextSnapshot, parseTokenCell } from './usage-extract'
 import type { RawJsonlMessage } from './types'
 
 const CATEGORIES = [
@@ -139,5 +139,49 @@ describe('parseContextSnapshot', () => {
     expect(parseContextSnapshot(record(STRUCTURED_USAGE), MARKDOWN)!.timestamp).toBe('2026-12-05T10:00:00Z')
     const { timestamp: _t, ...noTs } = record(STRUCTURED_USAGE)
     expect(parseContextSnapshot(noTs, MARKDOWN)!.timestamp).toBe('')
+  })
+})
+
+describe('countPatchLines', () => {
+  it('counts +/- lines across hunks', () => {
+    const r = countPatchLines({
+      structuredPatch: [{ lines: [' a', '-b', '+c', '+d'] }, { lines: ['-e', '\\ No newline at end of file'] }],
+    })
+    expect(r).toEqual({ added: 2, removed: 2 })
+  })
+
+  it('skips file headers defensively', () => {
+    expect(countPatchLines({ structuredPatch: [{ lines: ['--- a/x', '+++ b/x', '+y'] }] })).toEqual({
+      added: 1,
+      removed: 0,
+    })
+  })
+
+  it('empty patch on update is 0/0', () => {
+    expect(countPatchLines({ type: 'update', structuredPatch: [] })).toEqual({ added: 0, removed: 0 })
+  })
+
+  it('create with empty patch counts content lines', () => {
+    const create = (content: string) => ({ type: 'create', content, structuredPatch: [], originalFile: null })
+    expect(countPatchLines(create('a\nb\nc\n'))).toEqual({ added: 3, removed: 0 })
+    expect(countPatchLines(create('a\nb'))).toEqual({ added: 2, removed: 0 })
+    expect(countPatchLines(create(''))).toEqual({ added: 0, removed: 0 })
+  })
+
+  it('string toolUseResult returns null', () => {
+    expect(countPatchLines('Error: String to replace not found')).toBeNull()
+  })
+
+  it('non-patch object returns null', () => {
+    expect(countPatchLines({ stdout: 'x', stderr: '' })).toBeNull()
+    expect(countPatchLines(null)).toBeNull()
+    expect(countPatchLines({ structuredPatch: 'nope' })).toBeNull()
+  })
+
+  it('ignores non-array hunk lines and non-string lines', () => {
+    expect(countPatchLines({ structuredPatch: [{ lines: 'x' }, { lines: [1, '+a'] }] })).toEqual({
+      added: 1,
+      removed: 0,
+    })
   })
 })
