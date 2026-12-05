@@ -1,10 +1,9 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { settingsQuery, useSettingsMutation } from './settings.queries'
+import { detectedTierQuery, settingsQuery, useSettingsMutation } from './settings.queries'
 import {
   DEFAULT_SETTINGS,
   type Settings,
-  type SubscriptionTierId,
   type ModelPricingOverride,
 } from './settings.types'
 import { TierSelector } from './TierSelector'
@@ -33,11 +32,12 @@ function SettingsForm({ settings }: { settings: Settings }) {
   const { theme, toggleTheme } = useTheme()
   const isDark = theme === 'dark'
 
-  const [tier, setTier] = useState<SubscriptionTierId>(settings.subscriptionTier)
+  const { data: detected } = useQuery(detectedTierQuery)
+  const [tier, setTier] = useState<Settings['subscriptionTier']>(settings.subscriptionTier)
   const [overrides, setOverrides] = useState<Record<string, ModelPricingOverride>>(settings.pricingOverrides)
   const [isDirty, setIsDirty] = useState(false)
 
-  function handleTierChange(newTier: SubscriptionTierId) {
+  function handleTierChange(newTier: Settings['subscriptionTier']) {
     setTier(newTier)
     setIsDirty(true)
   }
@@ -178,7 +178,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
           affect cost calculations.
         </p>
         <div className="mt-3">
-          <TierSelector value={tier} onChange={handleTierChange} />
+          <TierSelector value={tier} onChange={handleTierChange} detectedTier={detected?.tier} />
         </div>
       </div>
 

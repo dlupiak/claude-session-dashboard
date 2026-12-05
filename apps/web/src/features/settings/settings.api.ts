@@ -6,7 +6,9 @@ import {
   SettingsSchema,
   DEFAULT_SETTINGS,
   type Settings,
+  type SubscriptionTierId,
 } from './settings.types'
+import { detectTierFromOAuthAccount } from './plan-detection'
 
 const SETTINGS_DIR = '.claude-dashboard'
 const SETTINGS_FILE = 'settings.json'
@@ -81,3 +83,16 @@ export const saveSettings = createServerFn({ method: 'POST' })
       )
     }
   })
+
+/** Read-only: extracts only the plan from ~/.claude.json (never returns account identity fields). */
+export const getDetectedTier = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<{ tier: SubscriptionTierId | null }> => {
+    try {
+      const raw = fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf-8')
+      const json = JSON.parse(raw) as { oauthAccount?: unknown }
+      return { tier: detectTierFromOAuthAccount(json.oauthAccount) }
+    } catch {
+      return { tier: null }
+    }
+  },
+)
