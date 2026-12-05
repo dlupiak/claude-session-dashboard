@@ -148,6 +148,7 @@ describe('countSessionFile', () => {
       userMessageCount: 1,
       assistantMessageCount: 1,
       toolCallCount: 1,
+      activeDurationMs: 3000, // records at 1s..4s
       outputTokens: 5,
       title: null,
     })
@@ -162,6 +163,7 @@ describe('countSessionFile', () => {
       userMessageCount: 0,
       assistantMessageCount: 0,
       toolCallCount: 0,
+      activeDurationMs: 0,
       outputTokens: 0,
       title: null,
     })

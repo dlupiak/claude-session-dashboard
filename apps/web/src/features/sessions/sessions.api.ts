@@ -112,7 +112,7 @@ export async function paginateAndFilterSessions(
         cmp = a.startedAt.localeCompare(b.startedAt)
         break
       case 'duration':
-        cmp = a.durationMs - b.durationMs
+        cmp = a.activeDurationMs - b.activeDurationMs
         break
       case 'messages':
         cmp = a.messageCount - b.messageCount

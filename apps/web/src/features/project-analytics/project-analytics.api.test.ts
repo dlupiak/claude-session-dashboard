@@ -5,8 +5,6 @@ import type { LedgerSession } from '@/lib/parsers/request-ledger'
 import { ledgerSession, local, msg, req } from '@/test/ledger-fixtures'
 import { aggregateProjectAnalytics } from './project-analytics.api'
 
-const H = 3_600_000
-
 function session(id: string, projectPath: string, start: string, end: string, o: Partial<LedgerSession> = {}) {
   return ledgerSession(id, start, end, { projectPath, projectName: projectPath.slice(1), ...o })
 }
@@ -31,16 +29,18 @@ describe('aggregateProjectAnalytics', () => {
     expect(r.projects.find((p) => p.projectPath === '/b')?.totalSessions).toBe(1)
   })
 
-  it('sums owned messages and clipped durations, and finds first/last timestamps', () => {
+  it('sums owned messages and active time, and finds first/last timestamps', () => {
     const s1 = session('1', '/a', local(2026, 1, 1, 10), local(2026, 1, 1, 11), {
       messages: [msg('m1', local(2026, 1, 1, 10, 5)), msg('m2', local(2026, 1, 1, 10, 6))],
     })
     const s2 = session('2', '/a', local(2026, 1, 3, 10), local(2026, 1, 3, 13), {
       messages: [msg('m3', local(2026, 1, 3, 10, 5))],
+      requests: [req('r1', local(2026, 1, 3, 12), 1, 1)],
     })
     const [p] = run([s1, s2]).projects
     expect(p.totalMessages).toBe(3)
-    expect(p.totalDurationMs).toBe(4 * H)
+    // s1: 1 min gap; s2: message -> request 1h55m apart, capped at 5 min
+    expect(p.totalActiveMs).toBe(6 * 60_000)
     expect(p.firstSessionAt).toBe(s1.startedAt)
     expect(p.lastSessionAt).toBe(s2.lastActiveAt)
     expect(p.projectName).toBe('a')
@@ -109,6 +109,17 @@ describe('aggregateProjectAnalytics', () => {
       ]).projects
       expect(p.totalMessages).toBe(2)
     })
+
+    it('counts active time of copied records once (owned by the parent)', () => {
+      // parent: 10:00 -> 10:04 (4 min). Child copies both, then works 12:00 -> 12:02 (2 min).
+      const copied = [msg('p1', local(2026, 3, 1, 10)), msg('p2', local(2026, 3, 1, 10, 4))]
+      const p = session('p', '/a', local(2026, 3, 1, 10), local(2026, 3, 1, 10, 4), { messages: copied })
+      const c = session('c', '/a', local(2026, 3, 1, 10), local(2026, 3, 1, 12, 2), {
+        messages: [...copied, msg('c1', local(2026, 3, 1, 12)), msg('c2', local(2026, 3, 1, 12, 2))],
+      })
+      const [proj] = run([p, c]).projects
+      expect(proj.totalActiveMs).toBe(6 * 60_000)
+    })
   })
 
   describe('with range', () => {
@@ -145,11 +156,12 @@ describe('aggregateProjectAnalytics', () => {
       expect(p.totalSessions).toBe(1)
     })
 
-    it('clips totalDurationMs for a session that started before the range', () => {
-      // 2026-03-09 22:00 -> 2026-03-10 03:00: 5h total, 3h inside
-      const s = session('s', '/a', local(2026, 3, 9, 22), local(2026, 3, 10, 3))
+    it('counts only in-range timestamps in totalActiveMs for a session that started before the range', () => {
+      const s = session('s', '/a', local(2026, 3, 9, 23, 58), local(2026, 3, 10, 0, 3), {
+        messages: [msg('m1', local(2026, 3, 9, 23, 58)), msg('m2', local(2026, 3, 10, 0, 1)), msg('m3', local(2026, 3, 10, 0, 3))],
+      })
       const [p] = run([s], range).projects
-      expect(p.totalDurationMs).toBe(3 * H)
+      expect(p.totalActiveMs).toBe(2 * 60_000)
     })
 
     it('with null range matches the default', () => {

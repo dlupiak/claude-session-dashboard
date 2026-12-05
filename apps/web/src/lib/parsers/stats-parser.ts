@@ -6,7 +6,8 @@ import { StatsCacheSchema, type StatsCache } from './types'
 import type { DailyActivity, DailyModelUsage, ModelUsage, RequestRecord, TokenUsage } from './types'
 import { sumRequestTokensByModel } from './session-parser'
 import { loadLedgerOrEmpty, type Ledger } from './request-ledger'
-import { clipDurationMs, isDayInRange, isSessionInRange, toLocalDay } from '@/lib/filters/time-range'
+import { isDayInRange, isSessionInRange, toLocalDay } from '@/lib/filters/time-range'
+import { groupOwnedBySession, sessionActiveMs } from '@/lib/utils/active-time'
 import type { ResolvedTimeRange } from '@/lib/filters/time-range'
 
 type ModelUsageEntry = ModelUsage[string]
@@ -351,7 +352,7 @@ function computeCoverage(
   }
 }
 
-/** totalSessions / hourCounts / longestSession from ledger sessions (+ base when unranged). */
+/** totalSessions / hourCounts from ledger sessions (+ base when unranged); longestSession (active time) from ledger only. */
 function sessionStats(
   base: StatsCache | null,
   ledger: Ledger,
@@ -362,11 +363,15 @@ function sessionStats(
     ? ledger.sessions.filter((s) => isSessionInRange(s, range))
     : ledger.sessions.filter((s) => cutoff === null || toLocalDay(Date.parse(s.startedAt)) > cutoff)
   const hourCounts: Record<string, number> = range ? {} : { ...base?.hourCounts }
-  let longestSession = range ? EMPTY_LONGEST : (base?.longestSession ?? EMPTY_LONGEST)
+  for (const s of sessions) updateHourCounts(hourCounts, s)
 
-  for (const s of sessions) {
-    updateHourCounts(hourCounts, s)
-    const duration = clipDurationMs(s, range)
+  // Active time of owned records over every ledger session (in range when ranged).
+  // base.longestSession is wall-clock and not comparable, so it is never used.
+  const owned = groupOwnedBySession(ledger)
+  let longestSession = EMPTY_LONGEST
+  for (const s of range ? sessions : ledger.sessions) {
+    const o = owned.get(s.sessionId)
+    const duration = o ? sessionActiveMs(o, range) : 0
     if (duration > longestSession.duration) {
       longestSession = {
         sessionId: s.sessionId,

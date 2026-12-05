@@ -221,8 +221,8 @@ function StatsOverview({
     (sum, d) => sum + d.toolCallCount,
     0,
   )
-  const totalDurationMs =
-    projectData?.projects.reduce((sum, p) => sum + p.totalDurationMs, 0) ?? 0
+  const totalActiveMs =
+    projectData?.projects.reduce((sum, p) => sum + p.totalActiveMs, 0) ?? 0
   const projectCount = projectData?.projects.length ?? 0
   const cache = computeCacheEfficiency(stats)
   const dataCoverageNote = buildDataCoverageNote(stats)
@@ -237,11 +237,15 @@ function StatsOverview({
           value={stats.totalMessages.toLocaleString()}
         />
         <StatCard label="Projects" value={String(projectCount)} />
-        <StatCard label="Total Time" value={formatDuration(totalDurationMs)} />
+        <StatCard
+          label="Active Time"
+          value={formatDuration(totalActiveMs)}
+          sub="idle gaps capped at 5 min"
+        />
         <StatCard
           label="Longest Session"
           value={formatDuration(stats.longestSession.duration)}
-          sub={`${stats.longestSession.messageCount} messages`}
+          sub={`${stats.longestSession.messageCount} messages, active time`}
         />
       </div>
 

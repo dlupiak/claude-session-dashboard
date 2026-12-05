@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { StatsCache } from './types'
 import { buildLedger } from './request-ledger'
-import { ledgerSession, local, req } from '@/test/ledger-fixtures'
+import { ledgerSession, local, msg, req } from '@/test/ledger-fixtures'
 
 // vi.mock is hoisted — define all mocks inline, no variable references
 
@@ -95,7 +95,8 @@ describe('parseStats', () => {
       expect(result).toMatchObject({
         totalSessions: 5,
         hourCounts: { '9': 3, '14': 2 },
-        longestSession: stats.longestSession,
+        // stats-cache longestSession is wall-clock and never used; empty ledger -> empty
+        longestSession: { sessionId: '', duration: 0, messageCount: 0, timestamp: '' },
         firstSessionDate: stats.firstSessionDate,
       })
       expect(readDiskCache).toHaveBeenCalledWith('stats', 1_000_000, expect.anything())
@@ -142,6 +143,26 @@ describe('parseStats', () => {
       vi.mocked(fsMock.stat).mockRejectedValue(new Error('ENOENT'))
 
       expect(await parseStats()).toBeNull()
+    })
+
+    it('unranged longest session ignores base.longestSession and the stats-cache cutoff', async () => {
+      const { promises: fsMock } = await import('node:fs')
+      const { readDiskCache } = await import('@/lib/cache/disk-cache')
+      const parseStats = await freshParseStats()
+      vi.mocked(fsMock.stat).mockResolvedValue(makeStat(1_000_000) as never)
+      // base claims a 1h wall-clock session; cutoff is after the ledger session's day
+      vi.mocked(readDiskCache).mockReturnValue(makeStatsCache({ lastComputedDate: local(2026, 3, 10, 12) }))
+      await setLedger([
+        ledgerSession('before-cutoff', local(2026, 3, 1, 9), local(2026, 3, 1, 12), {
+          messages: [msg('m0', local(2026, 3, 1, 9))],
+          requests: [req('r1', local(2026, 3, 1, 9, 3), 10, 5), req('r2', local(2026, 3, 1, 12), 10, 5)],
+        }),
+      ])
+
+      const result = await parseStats()
+
+      // 3m gap + capped 5m gap = 8m, not the 1h base value
+      expect(result?.longestSession).toMatchObject({ sessionId: 'before-cutoff', duration: 8 * 60_000 })
     })
 
     it('builds stats from ledger sessions when the file is missing', async () => {

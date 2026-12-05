@@ -22,6 +22,7 @@ import type {
 import { discoverSubagentFiles, readSubagentMeta } from './subagent-discovery'
 import type { SubagentMeta } from './subagent-discovery'
 import { formatTokenCount } from '@/lib/utils/format'
+import { activeDurationMs } from '@/lib/utils/active-time'
 
 /** Tool names that dispatch a subagent (Task = legacy, Agent = 2.1.68+) */
 const AGENT_DISPATCH_TOOL_NAMES = new Set(['Task', 'Agent'])
@@ -83,6 +84,7 @@ export async function parseSummary(
   let assistantMessageCount = 0
   let totalMessageCount = 0
   let toolCallCount = 0
+  const timestampsMs: number[] = []
 
   for (const line of allLines) {
     const msg = safeParse(line)
@@ -91,6 +93,7 @@ export async function parseSummary(
 
     const ts = msg.timestamp
     if (ts) {
+      timestampsMs.push(Date.parse(ts))
       if (!startedAt || ts < startedAt) startedAt = ts
       if (!lastActiveAt || ts > lastActiveAt) lastActiveAt = ts
     }
@@ -132,6 +135,8 @@ export async function parseSummary(
     startedAt,
     lastActiveAt: lastActiveAt ?? startedAt,
     durationMs,
+    // head/tail sample only; the scanner replaces it with countSessionFile's full-file value
+    activeDurationMs: activeDurationMs(timestampsMs),
     messageCount: totalMessageCount,
     userMessageCount,
     assistantMessageCount,

@@ -23,6 +23,7 @@ describe('useIsSessionActive', () => {
     startedAt: '2026-01-01T10:00:00Z',
     lastActiveAt: '2026-01-01T11:00:00Z',
     durationMs: 3600000,
+    activeDurationMs: 3600000,
     messageCount: 10,
     userMessageCount: 5,
     assistantMessageCount: 5,

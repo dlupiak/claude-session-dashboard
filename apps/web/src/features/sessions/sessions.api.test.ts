@@ -14,6 +14,7 @@ describe('paginateAndFilterSessions', () => {
     startedAt: '2026-01-01T10:00:00Z',
     lastActiveAt: '2026-01-01T11:00:00Z',
     durationMs: 3600000,
+    activeDurationMs: 3600000,
     messageCount: 10,
     userMessageCount: 5,
     assistantMessageCount: 5,
@@ -617,9 +618,9 @@ describe('paginateAndFilterSessions', () => {
 
     it('should sort by duration descending', async () => {
       const sessions = [
-        createMockSession({ sessionId: 'short', durationMs: 1000 }),
-        createMockSession({ sessionId: 'long', durationMs: 9000 }),
-        createMockSession({ sessionId: 'medium', durationMs: 5000 }),
+        createMockSession({ sessionId: 'short', activeDurationMs: 1000 }),
+        createMockSession({ sessionId: 'long', activeDurationMs: 9000 }),
+        createMockSession({ sessionId: 'medium', activeDurationMs: 5000 }),
       ]
 
       const result = await paginateAndFilterSessions(sessions, {
@@ -647,10 +648,10 @@ describe('paginateAndFilterSessions', () => {
 
     it('should apply sorting after filtering but before pagination', async () => {
       const sessions = [
-        createMockSession({ sessionId: 's1', projectName: 'web', durationMs: 1000 }),
-        createMockSession({ sessionId: 's2', projectName: 'api', durationMs: 9000 }),
-        createMockSession({ sessionId: 's3', projectName: 'web', durationMs: 5000 }),
-        createMockSession({ sessionId: 's4', projectName: 'web', durationMs: 3000 }),
+        createMockSession({ sessionId: 's1', projectName: 'web', activeDurationMs: 1000 }),
+        createMockSession({ sessionId: 's2', projectName: 'api', activeDurationMs: 9000 }),
+        createMockSession({ sessionId: 's3', projectName: 'web', activeDurationMs: 5000 }),
+        createMockSession({ sessionId: 's4', projectName: 'web', activeDurationMs: 3000 }),
       ]
 
       const result = await paginateAndFilterSessions(sessions, {

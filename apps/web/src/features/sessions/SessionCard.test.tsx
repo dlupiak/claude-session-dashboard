@@ -20,6 +20,7 @@ describe('SessionCard', () => {
     startedAt: '2026-02-25T10:00:00.000Z',
     lastActiveAt: '2026-02-25T11:30:00.000Z',
     durationMs: 5400000,
+    activeDurationMs: 5400000,
     messageCount: 42,
     userMessageCount: 21,
     assistantMessageCount: 21,

@@ -134,18 +134,33 @@ describe('computeStats', () => {
       expect(r.totalSessions).toBe(2)
     })
 
-    it('clips longestSession duration to the range (session started before range)', () => {
-      // 2026-02-28 22:00 -> 2026-03-01 03:00 = 5h total, only 3h inside the range
-      const straddle = ledgerSession('straddle', local(2026, 2, 28, 22), local(2026, 3, 1, 3))
-      // 4h session fully inside: beats the clipped 3h straddle, but would lose to the unclipped 5h
-      const short = ledgerSession('short', local(2026, 3, 2, 10), local(2026, 3, 2, 14))
+    it('longestSession is active time from in-range timestamps only (session started before range)', () => {
+      // 23:58 -> 00:01 -> 00:04: 6 min active, only 3 min inside the range
+      const straddle = ledgerSession('straddle', local(2026, 2, 28, 23, 58), local(2026, 3, 1, 0, 4), {
+        messages: [msg('s1', local(2026, 2, 28, 23, 58)), msg('s2', local(2026, 3, 1, 0, 1)), msg('s3', local(2026, 3, 1, 0, 4))],
+      })
+      // 4 min fully inside: beats the clipped 3 min straddle, but would lose to the unclipped 6 min
+      const short = ledgerSession('short', local(2026, 3, 2, 10), local(2026, 3, 2, 10, 4), {
+        messages: [msg('t1', local(2026, 3, 2, 10)), msg('t2', local(2026, 3, 2, 10, 4))],
+      })
       const r = computeStats(buildStats(), buildLedger([straddle, short]), range)!
       expect(r.longestSession.sessionId).toBe('short')
-      expect(r.longestSession.duration).toBe(4 * 3_600_000)
+      expect(r.longestSession.duration).toBe(4 * 60_000)
 
       const only = computeStats(buildStats(), buildLedger([straddle]), range)!
       expect(only.longestSession.sessionId).toBe('straddle')
-      expect(only.longestSession.duration).toBe(3 * 3_600_000)
+      expect(only.longestSession.duration).toBe(3 * 60_000)
+    })
+
+    it('longestSession counts only records the session owns (fork copies excluded)', () => {
+      // parent 4 min; child copies it and adds 3 min of its own. Unowned, child would be 4+5+3 = 12 min.
+      const copied = [msg('p1', local(2026, 3, 2, 10)), msg('p2', local(2026, 3, 2, 10, 4))]
+      const parent = ledgerSession('parent', local(2026, 3, 2, 10), local(2026, 3, 2, 10, 4), { messages: copied })
+      const child = ledgerSession('child', local(2026, 3, 2, 10, 1), local(2026, 3, 2, 12, 3), {
+        messages: [...copied, msg('c1', local(2026, 3, 2, 12)), msg('c2', local(2026, 3, 2, 12, 3))],
+      })
+      const r = computeStats(buildStats(), buildLedger([parent, child]), range)!
+      expect(r.longestSession).toMatchObject({ sessionId: 'parent', duration: 4 * 60_000 })
     })
 
     it('unranged totalSessions = base + sessions started after the cutoff', () => {
