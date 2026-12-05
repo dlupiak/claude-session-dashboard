@@ -91,6 +91,36 @@ describe('parseDetail usage parity', () => {
     expect(d.contextWindow?.reported?.totalTokens).toBe(94017)
   })
 
+  function markdownRecord(ts: string): string {
+    return JSON.stringify({
+      type: 'user',
+      timestamp: ts,
+      message: {
+        role: 'user',
+        content:
+          '<local-command-stdout>## Context Usage\n\n**Tokens:** 7k / 1m (1%)\n\n### Estimated usage by category\n\n| Category | Tokens |\n|---|---|\n| Messages | 7k |\n</local-command-stdout>',
+      },
+    })
+  }
+
+  it('markdown snapshot with same timestamp does not replace structured one', async () => {
+    const d = await parse([
+      assistant('r1'),
+      contextRecord(5000, '2026-01-01T13:00:00Z'),
+      markdownRecord('2026-01-01T13:00:00Z'),
+    ])
+    expect(d.contextWindow?.reported?.totalTokens).toBe(5000)
+  })
+
+  it('strictly newer markdown snapshot replaces structured one', async () => {
+    const d = await parse([
+      assistant('r1'),
+      contextRecord(5000, '2026-01-01T13:00:00Z'),
+      markdownRecord('2026-01-01T13:00:01Z'),
+    ])
+    expect(d.contextWindow?.reported?.totalTokens).toBe(7000)
+  })
+
   it('detects legacy user record with local-command-stdout', async () => {
     const legacy = JSON.parse(contextRecord(5000, '2026-01-01T13:00:00Z')) as Record<string, unknown>
     delete legacy.subtype

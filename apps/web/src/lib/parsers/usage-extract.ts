@@ -123,10 +123,26 @@ function fromMarkdown(timestamp: string, contentText: string): ContextUsageRepor
 
 /** Parse a `/context` record: structured `contextUsage` first, markdown content as fallback. Never throws. */
 export function parseContextSnapshot(msg: RawJsonlMessage, contentText: string): ContextUsageReport | null {
+  return parseContextSnapshotWithSource(msg, contentText)?.report ?? null
+}
+
+function markdownSource(timestamp: string, contentText: string): ParsedSnapshot | null {
+  const report = fromMarkdown(timestamp, contentText)
+  return report && { report, structured: false }
+}
+
+export interface ParsedSnapshot {
+  report: ContextUsageReport
+  /** true when the report came from the structured `contextUsage` field */
+  structured: boolean
+}
+
+/** Same as parseContextSnapshot, plus which path produced the report. Never throws. */
+export function parseContextSnapshotWithSource(msg: RawJsonlMessage, contentText: string): ParsedSnapshot | null {
   try {
     const timestamp = msg.timestamp ?? ''
     const parsed = ContextUsageSchema.safeParse(msg.contextUsage)
-    if (!parsed.success) return fromMarkdown(timestamp, contentText)
+    if (!parsed.success) return markdownSource(timestamp, contentText)
 
     const u = parsed.data
     const categories: Category[] = []
@@ -134,7 +150,7 @@ export function parseContextSnapshot(msg: RawJsonlMessage, contentText: string):
       const group = classify(c.name, c.kind)
       if (group) categories.push({ name: c.name, tokens: c.tokens, group })
     }
-    if (!categories.length) return fromMarkdown(timestamp, contentText)
+    if (!categories.length) return markdownSource(timestamp, contentText)
     const report: ContextUsageReport = {
       timestamp,
       model: u.model,
@@ -149,7 +165,7 @@ export function parseContextSnapshot(msg: RawJsonlMessage, contentText: string):
     } else {
       Object.assign(report, markdownSubTables(stripMarkup(contentText)))
     }
-    return report
+    return { report, structured: true }
   } catch {
     return null
   }

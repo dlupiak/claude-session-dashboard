@@ -20,7 +20,8 @@ import type {
   SessionEvent,
   ContextUsageReport,
 } from './types'
-import { parseContextSnapshot, countPatchLines } from './usage-extract'
+import { parseContextSnapshotWithSource, countPatchLines } from './usage-extract'
+import type { ParsedSnapshot } from './usage-extract'
 import { discoverSubagentFiles, readSubagentMeta } from './subagent-discovery'
 import type { SubagentMeta } from './subagent-discovery'
 import { formatTokenCount } from '@/lib/utils/format'
@@ -212,7 +213,7 @@ export async function parseDetail(
   const foreignStartTimes = new Set<number | string>()
 
   // Last parsed /context snapshot of this session; lines changed by own edit results
-  let reportedContext: ContextUsageReport | null = null
+  let heldSnapshot: ParsedSnapshot | null = null
   const lines = createLineTally()
 
   const stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
@@ -244,7 +245,7 @@ export async function parseDetail(
 
     // Not a `continue`: the /context record still becomes a turn below
     const contextText = originSessionId ? null : contextCommandText(msg)
-    if (contextText) reportedContext = parseContextSnapshot(msg, contextText) ?? reportedContext
+    if (contextText) heldSnapshot = keepSnapshot(heldSnapshot, parseContextSnapshotWithSource(msg, contextText))
 
     // Legacy progress lines carry subagent API usage
     const progressMessage = msg.type === 'progress' ? msg.data?.message?.message : undefined
@@ -662,7 +663,7 @@ export async function parseDetail(
   // Build context window data
   const contextWindow = withReportedContext(
     buildContextWindowData(contextSnapshots, contextModelName, compactions),
-    reportedContext,
+    heldSnapshot?.report ?? null,
     contextModelName,
   )
 
@@ -721,6 +722,16 @@ function tallyLines(tally: LineTally, toolUseId: string, toolUseResult: unknown)
  * record whose string content holds <local-command-stdout>. Null for anything else
  * (api-request-blob echoes, assistant text quoting the heading).
  */
+/**
+ * Later snapshot wins, except a markdown-derived one never replaces a structured one
+ * unless its timestamp is strictly newer (same /context echoed as a markdown record).
+ */
+function keepSnapshot(held: ParsedSnapshot | null, next: ParsedSnapshot | null): ParsedSnapshot | null {
+  if (!next) return held
+  if (!held?.structured || next.structured) return next
+  return Date.parse(next.report.timestamp) > Date.parse(held.report.timestamp) ? next : held
+}
+
 function contextCommandText(msg: RawJsonlMessage): string | null {
   let text: unknown
   if (msg.type === 'system' && msg.subtype === 'local_command') text = msg.content
