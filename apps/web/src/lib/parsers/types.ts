@@ -173,6 +173,11 @@ export interface RequestRecord {
   effort?: string
   /** Session the transcript line came from when it differs from the session being parsed (history copied by a fork/resume); absent for this session's own requests. */
   originSessionId?: string
+  /** What Claude Code attributes the request to (top-level JSONL fields, non-empty only). */
+  attributionSkill?: string
+  attributionPlugin?: string
+  attributionMcpServer?: string
+  attributionMcpTool?: string
 }
 
 export interface SessionEvent {
@@ -417,6 +422,11 @@ export interface RawJsonlMessage {
   requestId?: string
   /** Reasoning effort of an assistant record (e.g. 'xhigh', 'high', 'medium', 'low'). */
   effort?: string
+  /** Optional request attribution written by recent Claude Code versions */
+  attributionSkill?: string
+  attributionPlugin?: string
+  attributionMcpServer?: string
+  attributionMcpTool?: string
   parentToolUseID?: string
   toolUseResult?: {
     totalTokens?: number

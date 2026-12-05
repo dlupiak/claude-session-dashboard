@@ -385,6 +385,7 @@ export async function parseDetail(
             usage: toRequestUsage(msg.message.usage),
             ...(typeof msg.effort === 'string' && { effort: msg.effort }),
             ...(originSessionId && { originSessionId }),
+            ...pickAttribution(msg),
           })
         }
 
@@ -797,6 +798,7 @@ async function parseSubagentDetail(
           usage: toRequestUsage(msg.message.usage),
           ...(typeof msg.effort === 'string' && { effort: msg.effort }),
           ...(originSessionId && { originSessionId }),
+          ...pickAttribution(msg),
         })
       }
 
@@ -1004,6 +1006,21 @@ function upsertRequest(map: RequestMap, record: RequestRecord): void {
     if (existing.model === 'unknown') existing.model = record.model
   }
   if (existing.effort === undefined && record.effort !== undefined) existing.effort = record.effort
+  for (const key of ATTRIBUTION_KEYS) {
+    if (!existing[key] && record[key]) existing[key] = record[key]
+  }
+}
+
+const ATTRIBUTION_KEYS = ['attributionSkill', 'attributionPlugin', 'attributionMcpServer', 'attributionMcpTool'] as const
+
+/** Attribution fields of a raw line that are non-empty strings. */
+function pickAttribution(msg: RawJsonlMessage): Partial<Pick<RequestRecord, (typeof ATTRIBUTION_KEYS)[number]>> {
+  const out: Partial<Pick<RequestRecord, (typeof ATTRIBUTION_KEYS)[number]>> = {}
+  for (const key of ATTRIBUTION_KEYS) {
+    const v = msg[key]
+    if (typeof v === 'string' && v) out[key] = v
+  }
+  return out
 }
 
 /** One request's usage as TokenUsage (apiCalls 1); the 1h and thinking fields are only set when non-zero. */

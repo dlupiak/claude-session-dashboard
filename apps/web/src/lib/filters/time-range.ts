@@ -68,7 +68,8 @@ function makeRange(startMs: number, endMs: number): ResolvedTimeRange {
 
 /**
  * Resolves URL time params to absolute bounds in the server's local TZ.
- * Custom from/to wins over a preset. Returns null for "all time".
+ * Presets are rolling windows ending now ('24h' = last 24 hours); custom
+ * from/to are local day bounds. Custom wins over a preset. Returns null for "all time".
  */
 export function resolveTimeRange(
   params: TimeRangeParams,
@@ -101,6 +102,22 @@ export function isSessionInRange(
 
 export function isDayInRange(day: string, r: ResolvedTimeRange): boolean {
   return r.startDay <= day && day <= r.endDay
+}
+
+/** Session duration clipped to the range; full duration when unranged. Never negative. */
+export function clipDurationMs(
+  s: { startedAt: string; lastActiveAt: string },
+  r: ResolvedTimeRange | null,
+): number {
+  const start = Date.parse(s.startedAt)
+  const end = Date.parse(s.lastActiveAt)
+  const ms = r ? Math.min(end, r.endMs) - Math.max(start, r.startMs) : end - start
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0
+}
+
+/** IANA zone used for local-day bucketing (server and browser are the same machine). */
+export function localTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time'
 }
 
 /** Normalized time params for stable query keys (no undefined-valued keys). */

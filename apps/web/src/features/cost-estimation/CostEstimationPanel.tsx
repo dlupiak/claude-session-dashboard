@@ -29,7 +29,7 @@ export function CostEstimationPanel({
   const cost: CostBreakdown | null =
     ownCost ??
     (hasInherited
-      ? { totalUSD: 0, byModel: {}, byCategory: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+      ? { totalUSD: 0, byModel: {}, byCategory: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, webSearch: 0 } }
       : null)
   const parentLink = parentSession && (
     <Link

@@ -1,10 +1,13 @@
 import { useState, useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
-import { formatDuration, formatRelativeTime, formatTokenCount } from '@/lib/utils/format'
+import { useQuery } from '@tanstack/react-query'
+import { formatDuration, formatRelativeTime, formatTokenCount, formatUSD } from '@/lib/utils/format'
 import { usePrivacy } from '@/features/privacy/PrivacyContext'
+import { settingsQuery } from '@/features/settings/settings.queries'
+import { calculateSessionCost, getMergedPricing } from '@/features/cost-estimation/cost-calculator'
 import type { ProjectAnalytics } from './project-analytics.api'
 
-type SortField = 'projectName' | 'totalSessions' | 'totalMessages' | 'outputTokens' | 'totalDurationMs' | 'lastSessionAt'
+type SortField = 'projectName' | 'totalSessions' | 'totalMessages' | 'outputTokens' | 'estCost' | 'totalDurationMs' | 'lastSessionAt'
 type SortDir = 'asc' | 'desc'
 
 interface ProjectTableProps {
@@ -16,6 +19,7 @@ const COLUMNS: { key: SortField; label: string; align?: 'right' }[] = [
   { key: 'totalSessions', label: 'Sessions', align: 'right' },
   { key: 'totalMessages', label: 'Messages', align: 'right' },
   { key: 'outputTokens', label: 'Output Tokens', align: 'right' },
+  { key: 'estCost', label: 'Est. Cost', align: 'right' },
   { key: 'totalDurationMs', label: 'Duration', align: 'right' },
   { key: 'lastSessionAt', label: 'Last Active', align: 'right' },
 ]
@@ -24,6 +28,14 @@ export function ProjectTable({ projects }: ProjectTableProps) {
   const { anonymizeProjectName } = usePrivacy()
   const [sortField, setSortField] = useState<SortField>('lastSessionAt')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
+  const { data: settings } = useQuery(settingsQuery)
+
+  // projectPath -> estimated USD; null while settings load
+  const costs = useMemo(() => {
+    if (!settings) return null
+    const table = getMergedPricing(settings)
+    return new Map(projects.map((p) => [p.projectPath, calculateSessionCost(p.tokensByModel, table).totalUSD]))
+  }, [projects, settings])
 
   const sorted = useMemo(() => {
     const copy = [...projects]
@@ -42,6 +54,9 @@ export function ProjectTable({ projects }: ProjectTableProps) {
         case 'outputTokens':
           cmp = a.outputTokens - b.outputTokens
           break
+        case 'estCost':
+          cmp = (costs?.get(a.projectPath) ?? 0) - (costs?.get(b.projectPath) ?? 0)
+          break
         case 'totalDurationMs':
           cmp = a.totalDurationMs - b.totalDurationMs
           break
@@ -52,7 +67,7 @@ export function ProjectTable({ projects }: ProjectTableProps) {
       return sortDir === 'asc' ? cmp : -cmp
     })
     return copy
-  }, [projects, sortField, sortDir])
+  }, [projects, sortField, sortDir, costs])
 
   function handleSort(field: SortField) {
     if (field === sortField) {
@@ -115,6 +130,9 @@ export function ProjectTable({ projects }: ProjectTableProps) {
               </td>
               <td className="px-4 py-3 text-right font-mono text-sm text-gray-300">
                 {formatTokenCount(project.outputTokens)}
+              </td>
+              <td className="px-4 py-3 text-right font-mono text-sm text-gray-300">
+                {costs ? `~${formatUSD(costs.get(project.projectPath) ?? 0)}` : '\u2014'}
               </td>
               <td className="px-4 py-3 text-right font-mono text-sm text-gray-300">
                 {formatDuration(project.totalDurationMs)}
