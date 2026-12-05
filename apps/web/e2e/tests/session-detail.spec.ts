@@ -53,7 +53,7 @@ test.describe('Session Detail', () => {
     expect(mainContent).toContain('Bash')
   })
 
-  test('Given I am on session-001 detail, Then I see the Cost Estimation panel', async ({
+  test('Given I am on session-001 detail, Then I see the Usage & Cost panel', async ({
     page,
   }) => {
     await page.goto('/sessions')
@@ -63,7 +63,7 @@ test.describe('Session Detail', () => {
     await page.click('a[href*="/sessions/session-001"]')
     await expect(page.locator('h1')).toContainText('app')
 
-    await expect(page.getByText('Cost Estimation', { exact: false }).first()).toBeVisible()
+    await expect(page.getByText('Usage & Cost', { exact: false }).first()).toBeVisible()
   })
 
   test('Given I am on session-002 detail, Then I see the error panel with the overload error', async ({
