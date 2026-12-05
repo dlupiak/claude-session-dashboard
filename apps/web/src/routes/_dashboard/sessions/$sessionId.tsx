@@ -147,7 +147,7 @@ function SessionDetailPage() {
         <ContextWindowPanel
           contextWindow={detail.contextWindow}
           tokens={detail.ownTokens ?? detail.totalTokens}
-          requests={detail.requests}
+          requests={detail.requests.filter((r) => !r.originSessionId)}
           privacyMode={privacyMode}
         />
         <ToolUsagePanel toolFrequency={detail.toolFrequency} />
