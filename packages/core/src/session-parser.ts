@@ -152,6 +152,9 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
   const agentProgressToolCalls = new Map<string, Record<string, number>>()
   const agentProgressModel = new Map<string, string>()
   const agentIdByToolUseId = new Map<string, string>()
+  // Background agents: <task-notification> keyed by tool-use-id and by task-id (= agentId; a SendMessage
+  // resume notifies under its own tool-use-id). duration_ms is cumulative, so the max wins.
+  const notificationByKey = new Map<string, TaskNotification>()
   // Progress-line requests per dispatching tool_use id; dropped later if the agent has a subagent file
   const progressRequestsByToolUseId = new Map<string, RequestRecord[]>()
 
@@ -197,6 +200,14 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
     if (!msg || msg.type === 'file-history-snapshot') return
 
     if (msg.gitBranch && !branch) branch = msg.gitBranch
+
+    for (const n of parseTaskNotifications(msg)) {
+      for (const key of [n.toolUseId, n.taskId]) {
+        if (!key) continue
+        const held = notificationByKey.get(key)
+        if (!held || (n.durationMs ?? -1) >= (held.durationMs ?? -1)) notificationByKey.set(key, n)
+      }
+    }
 
     const originSessionId = foreignSessionId(msg, sessionId)
     if (originSessionId) lastForeignSessionId = originSessionId
@@ -583,6 +594,19 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
 
       const detail = subagentDetails.get(agentId)
       if (detail) mergeSubagentData(agent, detail)
+    }
+
+    // Background dispatches return at once: their duration/outcome arrives as a task-notification
+    for (const agent of outAgents) {
+      if (agent.durationMs !== undefined) continue
+      const found = [agent.toolUseId, agent.agentId].map((k) => (k ? notificationByKey.get(k) : undefined))
+      const notification = found.reduce<TaskNotification | undefined>(
+        (best, n) => (n && (!best || (n.durationMs ?? -1) > (best.durationMs ?? -1)) ? n : best),
+        undefined,
+      )
+      if (!notification) continue
+      if (notification.durationMs !== undefined) agent.durationMs = notification.durationMs
+      if (notification.status !== 'completed') agent.isError = true
     }
 
     // Handle orphan subagent files (files not matched to any agent dispatch)
@@ -1253,6 +1277,47 @@ export function extractToolResultText(block: {
     return texts.length > 0 ? texts.join('\n') : undefined
   }
   return undefined
+}
+
+interface TaskNotification {
+  toolUseId?: string
+  taskId?: string
+  status: string
+  durationMs?: number
+}
+
+/** Prompt-side text that can carry a background agent's <task-notification> (never assistant output or tool results). */
+function notificationSources(msg: RawJsonlMessage): string[] {
+  const raw = msg as unknown as { type?: string; content?: unknown; attachment?: { prompt?: unknown }; message?: { content?: unknown } }
+  const out: string[] = []
+  if (raw.type === 'queue-operation' && typeof raw.content === 'string') out.push(raw.content)
+  if (raw.type === 'attachment' && typeof raw.attachment?.prompt === 'string') out.push(raw.attachment.prompt)
+  if (raw.type === 'user') {
+    const content = raw.message?.content
+    if (typeof content === 'string') out.push(content)
+    else if (Array.isArray(content)) {
+      for (const b of content as Array<{ type?: string; text?: unknown }>) {
+        if (b.type === 'text' && typeof b.text === 'string') out.push(b.text)
+      }
+    }
+  }
+  return out.filter((t) => t.includes('<task-notification>'))
+}
+
+function parseTaskNotifications(msg: RawJsonlMessage): TaskNotification[] {
+  const out: TaskNotification[] = []
+  for (const text of notificationSources(msg)) {
+    for (const block of text.split('<task-notification>').slice(1)) {
+      const body = block.split('</task-notification>')[0]!
+      const toolUseId = body.match(/<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/)?.[1]
+      const taskId = body.match(/<task-id>\s*([^<\s]+)\s*<\/task-id>/)?.[1]
+      if (!toolUseId && !taskId) continue
+      const status = body.match(/<status>\s*([^<]*?)\s*<\/status>/)?.[1] ?? 'completed'
+      const duration = Number(body.match(/<duration_ms>\s*(\d+)\s*<\/duration_ms>/)?.[1])
+      out.push({ toolUseId, taskId, status, durationMs: Number.isFinite(duration) ? duration : undefined })
+    }
+  }
+  return out
 }
 
 function extractTextContent(msg: RawJsonlMessage): string | undefined {
