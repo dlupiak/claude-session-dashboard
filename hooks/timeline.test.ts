@@ -120,3 +120,13 @@ test('an orphan agent (no dispatch timestamp) starts at its first request, ends 
   expect(rows[1]?.end).toBe(Date.parse('2026-01-01T10:03:00.000Z'))
   expect(rows[1]?.status).toBe('done')
 })
+
+test('timelineSvg axis labels never overlap, even at narrow widths', () => {
+  // 8-char clock at 11px monospace is ~53px; a start/end-anchored edge label extends that far inward
+  for (const width of [430, 520, 700, 1200]) {
+    const svg = timelineSvg([row('a', 0, 2 * 60 * MIN)], { start: 0, end: 2 * 60 * MIN }, { width })
+    const xs = [...svg.matchAll(/<text x="([\d.]+)" y="14"/g)].map((m) => Number(m[1]))
+    expect(xs.length).toBeGreaterThanOrEqual(2)
+    for (let i = 1; i < xs.length; i++) expect(xs[i]! - xs[i - 1]!).toBeGreaterThanOrEqual(85)
+  }
+})

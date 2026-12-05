@@ -155,7 +155,9 @@ const LABEL_W = 170
 const INFO_W = 140
 const ROW_H = 22
 const AXIS_H = 26
-const TICKS = 5
+const MAX_TICKS = 5
+/** Clock labels are ~53px; an edge label extends that far inward, so ticks closer than this collide. */
+const MIN_TICK_GAP = 100
 
 export function timelineSvg(rows: TimelineRow[], w: TimeWindow, opts: { width: number; maxRows?: number }): string {
   const maxRows = opts.maxRows ?? 200
@@ -169,10 +171,11 @@ export function timelineSvg(rows: TimelineRow[], w: TimeWindow, opts: { width: n
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="ui-monospace,monospace" font-size="11">`,
     `<rect width="${width}" height="${height}" rx="8" fill="#1c1c1a"/>`,
   ]
-  for (let i = 0; i < TICKS; i++) {
-    const t = w.start + ((w.end - w.start) * i) / (TICKS - 1)
+  const ticks = Math.min(MAX_TICKS, Math.max(2, Math.floor(barW / MIN_TICK_GAP) + 1))
+  for (let i = 0; i < ticks; i++) {
+    const t = w.start + ((w.end - w.start) * i) / (ticks - 1)
     const tx = x(t).toFixed(1)
-    const anchor = i === 0 ? 'start' : i === TICKS - 1 ? 'end' : 'middle'
+    const anchor = i === 0 ? 'start' : i === ticks - 1 ? 'end' : 'middle'
     parts.push(
       `<line x1="${tx}" y1="${AXIS_H - 6}" x2="${tx}" y2="${height - 4}" stroke="#2a2926"/>`,
       `<text x="${tx}" y="14" fill="#7a7668" text-anchor="${anchor}">${formatClock(t)}</text>`,
