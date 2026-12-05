@@ -1,3 +1,5 @@
+import type { SessionEvent } from '@/lib/parsers/types'
+
 /**
  * Shorten long MCP tool names for display.
  * e.g. "mcp__plugin_playwright_playwright__browser_navigate" → "browser_navigate"
@@ -44,6 +46,21 @@ const TOOL_COLORS: Record<string, string> = {
 
   // User interaction
   AskUserQuestion: '#a78bfa', // violet-400
+}
+
+/** Marker colors per session event kind */
+export const EVENT_COLORS: Record<SessionEvent['kind'], string> = {
+  'pull-request': '#34d399', // emerald-400
+  compaction: '#38bdf8', // sky-400
+  refusal: '#fbbf24', // amber-400
+  'hook-failure': '#fb7185', // rose-400
+}
+
+export const EVENT_KIND_LABELS: Record<SessionEvent['kind'], string> = {
+  'pull-request': 'Pull request',
+  compaction: 'Compaction',
+  refusal: 'Refusal fallback',
+  'hook-failure': 'Hook failure',
 }
 
 const DEFAULT_COLOR = '#9ca3af' // gray-400

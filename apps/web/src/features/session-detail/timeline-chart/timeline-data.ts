@@ -3,6 +3,7 @@ import type {
   AgentInvocation,
   SkillInvocation,
   SessionError,
+  SessionEvent,
 } from '@/lib/parsers/types'
 import type {
   TimelineChartData,
@@ -11,6 +12,7 @@ import type {
   AgentToolDot,
   SkillMarkerData,
   ErrorMarkerData,
+  EventMarkerData,
 } from './timeline-types'
 
 export function buildTimelineChartData(
@@ -18,6 +20,7 @@ export function buildTimelineChartData(
   agents: AgentInvocation[],
   skills: SkillInvocation[],
   errors: SessionError[],
+  events: SessionEvent[] = [],
 ): TimelineChartData {
   // Step 1: Compute time bounds from all timestamps
   const allTimestamps: number[] = []
@@ -50,6 +53,7 @@ export function buildTimelineChartData(
       agentLanes: [],
       skillMarkers: [],
       errorMarkers: [],
+      eventMarkers: [],
     }
   }
 
@@ -157,6 +161,21 @@ export function buildTimelineChartData(
     })
     .filter((e): e is ErrorMarkerData => e !== null)
 
+  // Step 7: Build session event markers (PRs, compactions, refusals, hook failures)
+  const eventMarkers: EventMarkerData[] = events
+    .map((e) => {
+      const ms = new Date(e.timestamp).getTime()
+      if (isNaN(ms)) return null
+      return {
+        kind: e.kind,
+        label: e.label,
+        ...(e.url && { url: e.url }),
+        timestampMs: ms,
+        relativeX: Math.min(1, Math.max(0, toRelativeX(ms))),
+      }
+    })
+    .filter((e): e is EventMarkerData => e !== null)
+
   return {
     startMs,
     endMs,
@@ -165,5 +184,6 @@ export function buildTimelineChartData(
     agentLanes,
     skillMarkers,
     errorMarkers,
+    eventMarkers,
   }
 }

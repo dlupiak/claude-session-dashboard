@@ -60,6 +60,8 @@ export interface TokenUsage {
   cacheCreationInputTokens: number
   /** Subset of cacheCreationInputTokens written with 1h TTL (billed at 2x base input). Absent = 0. */
   cacheCreation1hInputTokens?: number
+  /** Subset of outputTokens spent on thinking. Absent = not recorded or 0. */
+  thinkingTokens?: number
   /** Number of distinct API requests (deduped by requestId). Absent = unknown. */
   apiCalls?: number
 }
@@ -104,16 +106,27 @@ export interface ContextWindowSnapshot {
   outputTokens: number
 }
 
+export interface CompactionEvent {
+  timestamp: string
+  turnIndex: number
+  trigger: string
+  preTokens: number
+  postTokens: number
+}
+
 export interface ContextWindowData {
   contextLimit: number
   modelName: string
-  systemOverhead: number
+  /** Context size of the first request: system prompt, tools and the first user message */
+  firstRequestSize: number
   currentContextSize: number
   messagesEstimate: number
   freeSpace: number
-  autocompactBuffer: number
   usagePercent: number
   snapshots: ContextWindowSnapshot[]
+  compactions: CompactionEvent[]
+  /** modelSettings.<model>.autoCompactWindow from Claude Code's settings.json; absent when not set */
+  autoCompactWindow?: number
 }
 
 /*
@@ -141,6 +154,8 @@ export interface RequestUsage {
   serviceTier?: string
   /** usage.inference_geo (e.g. 'global', 'us', 'not_available'); absent when not recorded. */
   inferenceGeo?: string
+  /** usage.output_tokens_details.thinking_tokens, a subset of outputTokens; absent when not recorded. */
+  thinkingTokens?: number
 }
 
 export interface RequestRecord {
@@ -154,11 +169,24 @@ export interface RequestRecord {
   /** Subagent id (agent-<id>.jsonl, or progress data.agentId) when source is 'subagent'. */
   agentId?: string
   usage: RequestUsage
+  /** Top-level `effort` of the assistant record; absent when not recorded. */
+  effort?: string
+  /** Session the transcript line came from when it differs from the session being parsed (history copied by a fork/resume); absent for this session's own requests. */
+  originSessionId?: string
   /** What Claude Code attributes the request to (top-level JSONL fields, non-empty only). */
   attributionSkill?: string
   attributionPlugin?: string
   attributionMcpServer?: string
   attributionMcpTool?: string
+}
+
+export interface SessionEvent {
+  kind: 'pull-request' | 'compaction' | 'refusal' | 'hook-failure'
+  timestamp: string
+  /** Short display text without transcript content, e.g. "PR #262 (o/r)", "Auto compaction 394K → 40K", "Refusal (cyber): opus-5-5 → opus-4-8", "Hook failed: PreToolUse:Bash (exit 2)" */
+  label: string
+  /** Pull request URL (http/https only) */
+  url?: string
 }
 
 export interface SessionDetail {
@@ -178,8 +206,41 @@ export interface SessionDetail {
   skills: SkillInvocation[]
   tasks: TaskItem[]
   contextWindow: ContextWindowData | null
+  /** Pull requests, compactions, refusal fallbacks and hook failures of this session, sorted by timestamp. */
+  events: SessionEvent[]
   /** Distinct requests from main and subagent transcripts, sorted by timestamp; tokensByModel and totalTokens are derived from it. */
   requests: RequestRecord[]
+  /** Per-model tokens excluding history inherited from the parent session; absent when nothing was inherited. */
+  ownTokensByModel?: Record<string, TokenUsage>
+  /**
+   * Session this one was forked/resumed/launched from. From the `derived-from` record when present
+   * (via = its `via`, e.g. 'launch' | 'compact'), else the sessionId of the last copied history line (via 'history').
+   */
+  parentSession?: { sessionId: string; via: string }
+  /** Claude Code's own reported cost; absent when the transcript has no own cost-state record. */
+  claudeCodeCost?: ClaudeCodeCost
+}
+
+/** Claude Code's own cost (`cost-state` records): last record per process, summed over processes. */
+export interface ClaudeCodeCost {
+  totalUSD: number
+  /** Number of Claude Code processes (distinct startTime) that wrote this session's records. */
+  processCount: number
+  byModel: Record<
+    string,
+    {
+      costUSD: number
+      inputTokens: number
+      outputTokens: number
+      thinkingTokens: number
+      cacheReadInputTokens: number
+      cacheCreation5mInputTokens: number
+      cacheCreation1hInputTokens: number
+      webSearchRequests: number
+    }
+  >
+  /** A process that wrote this session's figure also ran another session (copied cost-state with the same startTime), so the figure may include that session's cost. */
+  sharedProcess: boolean
 }
 
 export interface SessionError {
@@ -284,7 +345,16 @@ export interface HistoryEntry {
  *              agentId still appears in tool_result text and toolUseResult.
  */
 export interface RawJsonlMessage {
-  type: 'user' | 'assistant' | 'system' | 'progress' | 'file-history-snapshot'
+  type:
+    | 'user'
+    | 'assistant'
+    | 'system'
+    | 'progress'
+    | 'file-history-snapshot'
+    | 'derived-from'
+    | 'cost-state'
+    | 'pr-link'
+    | 'attachment'
   uuid?: string
   parentUuid?: string
   sessionId?: string
@@ -320,6 +390,7 @@ export interface RawJsonlMessage {
       speed?: string
       service_tier?: string
       inference_geo?: string
+      output_tokens_details?: { thinking_tokens?: number }
     }
     stop_reason?: string
   }
@@ -343,11 +414,14 @@ export interface RawJsonlMessage {
           speed?: string
           service_tier?: string
           inference_geo?: string
+          output_tokens_details?: { thinking_tokens?: number }
         }
       }
     }
   }
   requestId?: string
+  /** Reasoning effort of an assistant record (e.g. 'xhigh', 'high', 'medium', 'low'). */
+  effort?: string
   /** Optional request attribution written by recent Claude Code versions */
   attributionSkill?: string
   attributionPlugin?: string
@@ -370,6 +444,37 @@ export interface RawJsonlMessage {
   slug?: string
   subtype?: string
   level?: string
+  /** system compact_boundary lines */
+  compactMetadata?: { trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
+  /** derived-from lines: sessions this one was derived from */
+  sessions?: Array<{ type?: string; id?: string; via?: string }>
+  /** pr-link lines */
+  prNumber?: number
+  prUrl?: string
+  prRepository?: string
+  /** system model_refusal_fallback lines */
+  originalModel?: string
+  fallbackModel?: string
+  apiRefusalCategory?: string
+  /** attachment lines (hook runs) */
+  attachment?: { type?: string; hookName?: string; hookEvent?: string; exitCode?: number; durationMs?: number }
   /** system api_error lines */
   error?: { message?: string; formatted?: string }
+  /** cost-state lines: cumulative cost of the Claude Code process identified by startTime */
+  totalCostUSD?: number
+  startTime?: number
+  modelUsage?: Record<
+    string,
+    {
+      inputTokens?: number
+      outputTokens?: number
+      thinkingTokens?: number
+      cacheReadInputTokens?: number
+      cacheCreationInputTokens?: number
+      cacheCreationEphemeral5mInputTokens?: number
+      cacheCreationEphemeral1hInputTokens?: number
+      webSearchRequests?: number
+      costUSD?: number
+    }
+  >
 }
