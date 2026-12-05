@@ -148,6 +148,7 @@ function SessionDetailPage() {
           contextWindow={detail.contextWindow}
           tokens={detail.totalTokens}
           requests={detail.requests}
+          privacyMode={privacyMode}
         />
         <ToolUsagePanel toolFrequency={detail.toolFrequency} />
       </div>

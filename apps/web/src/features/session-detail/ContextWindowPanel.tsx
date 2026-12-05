@@ -22,9 +22,11 @@ interface Props {
   contextWindow: ContextWindowData | null
   tokens: TokenUsage
   requests?: RequestRecord[]
+  /** Hide memory-file directories (home dir, username); show basenames only. */
+  privacyMode?: boolean
 }
 
-export function ContextWindowPanel({ contextWindow, tokens, requests = [] }: Props) {
+export function ContextWindowPanel({ contextWindow, tokens, requests = [], privacyMode = false }: Props) {
   const [showTokenDetails, setShowTokenDetails] = useState(false)
 
   if (!contextWindow) {
@@ -70,6 +72,7 @@ export function ContextWindowPanel({ contextWindow, tokens, requests = [] }: Pro
         <ReportedBreakdown
           report={contextWindow.reported}
           latestEstimate={snapshots.length > 0 ? currentContextSize : undefined}
+          privacyMode={privacyMode}
         />
       ) : (
         <>
@@ -265,9 +268,11 @@ const GROUP_COLORS = { free: 'bg-gray-700', buffer: 'bg-gray-600' } as const
 function ReportedBreakdown({
   report,
   latestEstimate,
+  privacyMode,
 }: {
   report: ContextUsageReport
   latestEstimate?: number
+  privacyMode: boolean
 }) {
   const { categories, maxTokens } = report
   const used = categories.filter((c) => c.group === 'used')
@@ -318,7 +323,16 @@ function ReportedBreakdown({
 
       {(report.memoryFiles || report.skills) && (
         <div className="mt-2 space-y-1">
-          {report.memoryFiles && <CollapsibleList title="Memory files" items={report.memoryFiles} />}
+          {report.memoryFiles && (
+            <CollapsibleList
+              title="Memory files"
+              items={
+                privacyMode
+                  ? report.memoryFiles.map((f) => ({ ...f, label: f.label.split(/[\\/]/).pop() || f.label }))
+                  : report.memoryFiles
+              }
+            />
+          )}
           {report.skills && <CollapsibleList title="Skills" items={report.skills} />}
         </div>
       )}

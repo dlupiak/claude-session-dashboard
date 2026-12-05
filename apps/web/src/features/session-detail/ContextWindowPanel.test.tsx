@@ -71,6 +71,21 @@ describe('ContextWindowPanel with /context snapshot', () => {
     expect(screen.queryByText('MCP tools (deferred)')).toBeNull()
   })
 
+  it('privacy mode shows only memory file basenames', () => {
+    const report = { ...REPORTED, memoryFiles: [{ label: '/Users/jane/proj/CLAUDE.md', tokens: 510 }] }
+    render(<ContextWindowPanel contextWindow={window(report)} tokens={TOKENS} privacyMode />)
+    fireEvent.click(screen.getByRole('button', { name: /Memory files/ }))
+    expect(screen.getByText('CLAUDE.md')).toBeTruthy()
+    expect(screen.queryByText(/jane/)).toBeNull()
+    expect(screen.queryByTitle(/jane/)).toBeNull()
+  })
+
+  it('shows full memory file paths without privacy mode', () => {
+    render(<ContextWindowPanel contextWindow={window(REPORTED)} tokens={TOKENS} />)
+    fireEvent.click(screen.getByRole('button', { name: /Memory files/ }))
+    expect(screen.getByText('/u/CLAUDE.md')).toBeTruthy()
+  })
+
   it('sub-tables collapsed, top 10 when opened', () => {
     render(<ContextWindowPanel contextWindow={window(REPORTED)} tokens={TOKENS} />)
     expect(screen.getByRole('button', { name: /Memory files \(1\)/ })).toBeTruthy()
