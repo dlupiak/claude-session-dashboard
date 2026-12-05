@@ -132,6 +132,27 @@ export interface ContextWindowData {
   compactions: CompactionEvent[]
   /** modelSettings.<model>.autoCompactWindow from Claude Code's settings.json; absent when not set */
   autoCompactWindow?: number
+  /** Exact breakdown from the last /context run */
+  reported?: ContextUsageReport
+}
+
+export type ContextCategoryGroup = 'used' | 'deferred' | 'free' | 'buffer'
+
+export interface ContextUsageItem {
+  label: string
+  tokens: number
+}
+
+/** Parsed `/context` output (structured `contextUsage` or the markdown table). */
+export interface ContextUsageReport {
+  timestamp: string
+  model?: string
+  totalTokens: number
+  maxTokens: number
+  percentage: number
+  categories: Array<{ name: string; tokens: number; group: ContextCategoryGroup }>
+  memoryFiles?: ContextUsageItem[]
+  skills?: ContextUsageItem[]
 }
 
 /*
@@ -224,6 +245,8 @@ export interface SessionDetail {
   parentSession?: { sessionId: string; via: string }
   /** Claude Code's own reported cost; absent when the transcript has no own cost-state record. */
   claudeCodeCost?: ClaudeCodeCost
+  /** approx., Edit/Write/MultiEdit results incl. subagents; absent when no edit result matched */
+  linesChanged?: { added: number; removed: number }
 }
 
 /** Claude Code's own cost (`cost-state` records): last record per process, summed over processes. */
@@ -442,7 +465,15 @@ export interface RawJsonlMessage {
       task_id?: string
       status?: string
     }
+    /** Edit/Write results */
+    structuredPatch?: unknown
+    type?: string
+    content?: unknown
   }
+  /** system local_command lines: raw `/context` data */
+  contextUsage?: unknown
+  /** system lines: content string */
+  content?: string
   slug?: string
   subtype?: string
   level?: string
