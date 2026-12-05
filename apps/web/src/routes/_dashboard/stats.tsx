@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { format, parseISO } from 'date-fns'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
@@ -11,7 +12,12 @@ import { TokenTrendChart } from '@/features/stats/TokenTrendChart'
 import { ModelUsageChart } from '@/features/stats/ModelUsageChart'
 import { HourlyDistribution } from '@/features/stats/HourlyDistribution'
 import { ModelDetailTable } from '@/features/stats/ModelDetailTable'
-import { buildModelBreakdown, computeCacheEfficiency } from '@/features/stats/model-breakdown'
+import {
+  buildModelBreakdown,
+  computeCacheEfficiency,
+  computeTokenTotals,
+} from '@/features/stats/model-breakdown'
+import { computeDataCoverage } from '@/features/stats/data-coverage'
 import { ProjectAnalytics } from '@/features/project-analytics/ProjectAnalytics'
 import { formatDuration, formatTokenCount, formatUSD } from '@/lib/utils/format'
 import {
@@ -169,16 +175,16 @@ function StatsOverview({
   if (isLoading) {
     return (
       <div className="mt-6 space-y-4">
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {Array.from({ length: 5 }).map((_, i) => (
             <div
               key={i}
               className="h-20 animate-pulse rounded-xl bg-gray-900/50"
             />
           ))}
         </div>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {Array.from({ length: 5 }).map((_, i) => (
             <div
               key={i}
               className="h-20 animate-pulse rounded-xl bg-gray-900/50"
@@ -204,19 +210,10 @@ function StatsOverview({
   }
 
   const coverage = stats.rangeCoverage
-  // Ranged: dailyModelTokens is complete for every day (no per-type split needed).
-  const totalTokens = coverage
-    ? stats.dailyModelTokens.reduce(
-        (sum, d) => sum + Object.values(d.tokensByModel).reduce((a, b) => a + b, 0),
-        0,
-      )
-    : Object.values(stats.modelUsage).reduce(
-        (sum, m) => sum + m.inputTokens + m.outputTokens,
-        0,
-      )
+  const tokenTotals = computeTokenTotals(stats)
   const coverageNote =
     coverage && coverage.daysWithModelBreakdown < coverage.activeDays
-      ? `Model breakdown, cache ratio and cost cover ${coverage.daysWithModelBreakdown} of ${coverage.activeDays} days in this range (${formatTokenCount(coverage.tokensWithoutBreakdown)} tokens from older days have no per-type split).`
+      ? `Model breakdown, cache figures and cost cover ${coverage.daysWithModelBreakdown} of ${coverage.activeDays} days in this range (${formatTokenCount(coverage.tokensWithoutBreakdown)} tokens from older days have no per-type split).`
       : undefined
   const totalToolCalls = stats.dailyActivity.reduce(
     (sum, d) => sum + d.toolCallCount,
@@ -226,25 +223,40 @@ function StatsOverview({
     projectData?.projects.reduce((sum, p) => sum + p.totalDurationMs, 0) ?? 0
   const projectCount = projectData?.projects.length ?? 0
   const cache = computeCacheEfficiency(stats)
+  const dataCoverageNote = buildDataCoverageNote(stats)
 
   return (
     <>
       {/* Row 1 — Key totals */}
-      <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <StatCard label="Total Sessions" value={String(stats.totalSessions)} />
         <StatCard
           label="Total Messages"
           value={stats.totalMessages.toLocaleString()}
         />
-        <StatCard label="Total Time" value={formatDuration(totalDurationMs)} />
         <StatCard label="Projects" value={String(projectCount)} />
+        <StatCard label="Total Time" value={formatDuration(totalDurationMs)} />
+        <StatCard
+          label="Longest Session"
+          value={formatDuration(stats.longestSession.duration)}
+          sub={`${stats.longestSession.messageCount} messages`}
+        />
       </div>
 
-      {/* Row 2 — Deeper metrics */}
-      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+      {/* Row 2 — Tokens, cache and cost */}
+      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <StatCard
-          label="Total Tokens"
-          value={formatTokenCount(totalTokens)}
+          label="Tokens (input + output)"
+          value={formatTokenCount(tokenTotals.inputOutput)}
+        />
+        <StatCard
+          label="Tokens (incl. cache)"
+          value={formatTokenCount(tokenTotals.includingCache)}
+        />
+        <StatCard
+          label="Cache Hit Ratio"
+          value={cache.hitRatio === null ? '—' : `${(cache.hitRatio * 100).toFixed(1)}%`}
+          sub={`Read ${formatTokenCount(cache.cacheReadTokens)} · Write ${formatTokenCount(cache.cacheWriteTokens)}`}
         />
         <StatCard
           label="Estimated Cost"
@@ -254,22 +266,9 @@ function StatsOverview({
           label="Tool Calls"
           value={totalToolCalls.toLocaleString()}
         />
-        <StatCard
-          label="Longest Session"
-          value={formatDuration(stats.longestSession.duration)}
-          sub={`${stats.longestSession.messageCount} messages`}
-        />
-      </div>
-
-      {/* Row 3 — Cache efficiency */}
-      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatCard
-          label="Cache Hit Ratio"
-          value={cache.hitRatio === null ? '—' : `${(cache.hitRatio * 100).toFixed(1)}%`}
-          sub={`Read ${formatTokenCount(cache.cacheReadTokens)} · Write ${formatTokenCount(cache.cacheWriteTokens)}`}
-        />
       </div>
       {coverageNote && <p className="mt-2 text-xs text-amber-400/80">{coverageNote}</p>}
+      {dataCoverageNote && <p className="mt-2 text-xs text-gray-500">{dataCoverageNote}</p>}
 
       {/* Contribution heatmap */}
       <div className="mt-6">
@@ -298,6 +297,30 @@ function StatsOverview({
       </div>
     </>
   )
+}
+
+function formatDay(date: string): string {
+  return format(parseISO(date), 'd MMM yyyy')
+}
+
+function buildDataCoverageNote(stats: RangedStats): string | undefined {
+  const c = computeDataCoverage(stats)
+  if (!c?.statsCache) return undefined
+  const parts = [
+    `${formatDay(c.statsCache.from)} – ${formatDay(c.statsCache.to)} from Claude Code's stats-cache.json (last updated ${formatDay(c.lastComputedDate)})`,
+  ]
+  if (c.transcripts) {
+    parts.push(
+      `${formatDay(c.transcripts.from)} – ${formatDay(c.transcripts.to)} from session transcripts`,
+    )
+  }
+  if (c.gap) parts.push(`no data ${formatDay(c.gap.from)} – ${formatDay(c.gap.to)}`)
+  let note = `Data: ${parts.join(' · ')}.`
+  if (!stats.rangeCoverage) {
+    note +=
+      ' Cache writes from stats-cache.json have no 5-minute/1-hour split and are priced at the 5-minute rate.'
+  }
+  return note
 }
 
 function StatCard({
