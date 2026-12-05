@@ -443,6 +443,11 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
             }
           }
 
+          if (block.is_error && toolUseId) {
+            const failed = agentByToolUseId.get(String(toolUseId))
+            if (failed) failed.isError = true
+          }
+
           // Extract agentId and agent stats from toolUseResult
           if (msg.toolUseResult && toolUseId) {
             const result = msg.toolUseResult

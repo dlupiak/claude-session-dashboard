@@ -84,6 +84,8 @@ export interface AgentInvocation {
   toolCalls?: Record<string, number>
   agentId?: string
   skills?: SkillInvocation[]
+  /** The dispatch's tool_result came back with is_error. */
+  isError?: boolean
 }
 
 export interface SkillInvocation {
