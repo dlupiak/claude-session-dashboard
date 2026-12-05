@@ -146,7 +146,7 @@ function SessionDetailPage() {
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
         <ContextWindowPanel
           contextWindow={detail.contextWindow}
-          tokens={detail.totalTokens}
+          tokens={detail.ownTokens ?? detail.totalTokens}
           requests={detail.requests}
           privacyMode={privacyMode}
         />

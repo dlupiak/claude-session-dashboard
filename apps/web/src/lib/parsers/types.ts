@@ -238,6 +238,8 @@ export interface SessionDetail {
   requests: RequestRecord[]
   /** Per-model tokens excluding history inherited from the parent session; absent when nothing was inherited. */
   ownTokensByModel?: Record<string, TokenUsage>
+  /** Sum of ownTokensByModel; absent when nothing is inherited (use totalTokens). */
+  ownTokens?: TokenUsage
   /**
    * Session this one was forked/resumed/launched from. From the `derived-from` record when present
    * (via = its `via`, e.g. 'launch' | 'compact'), else the sessionId of the last copied history line (via 'history').

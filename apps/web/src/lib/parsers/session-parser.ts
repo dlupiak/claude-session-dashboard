@@ -654,9 +654,9 @@ export async function parseDetail(
   const totalTokens = sumRequestTokens(requests)
   const tokensByModel = sumRequestTokensByModel(requests)
   const hasInherited = requests.some((r) => r.originSessionId)
-  const ownTokensByModel = hasInherited
-    ? sumRequestTokensByModel(requests.filter((r) => !r.originSessionId))
-    : undefined
+  const ownRequests = hasInherited ? requests.filter((r) => !r.originSessionId) : undefined
+  const ownTokensByModel = ownRequests && sumRequestTokensByModel(ownRequests)
+  const ownTokens = ownRequests && sumRequestTokens(ownRequests)
   const parentSession =
     derivedFrom ??
     (lastForeignSessionId ? { sessionId: lastForeignSessionId, via: 'history' } : undefined)
@@ -688,6 +688,7 @@ export async function parseDetail(
     events: events.sort((a, b) => a.timestamp.localeCompare(b.timestamp)),
     requests,
     ...(ownTokensByModel && { ownTokensByModel }),
+    ...(ownTokens && { ownTokens }),
     ...(parentSession && { parentSession }),
     ...(claudeCodeCost && { claudeCodeCost }),
     ...(lines.matched && {
