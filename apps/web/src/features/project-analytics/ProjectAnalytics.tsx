@@ -36,7 +36,7 @@ export function ProjectAnalytics({ timeRange }: { timeRange: TimeRangeParams }) 
   }
 
   const totalSessions = projects.reduce((sum, p) => sum + p.totalSessions, 0)
-  const totalDurationMs = projects.reduce((sum, p) => sum + p.totalDurationMs, 0)
+  const totalActiveMs = projects.reduce((sum, p) => sum + p.totalActiveMs, 0)
 
   // Most active project by session count
   const mostActive = projects.reduce((max, p) =>
@@ -53,8 +53,9 @@ export function ProjectAnalytics({ timeRange }: { timeRange: TimeRangeParams }) 
           value={totalSessions.toLocaleString()}
         />
         <SummaryCard
-          label="Total Duration"
-          value={formatDuration(totalDurationMs)}
+          label="Active Time"
+          value={formatDuration(totalActiveMs)}
+          sub="idle gaps capped at 5 min"
         />
         <SummaryCard
           label="Most Active"

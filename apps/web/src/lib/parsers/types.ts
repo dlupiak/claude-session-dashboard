@@ -10,7 +10,10 @@ export interface SessionSummary {
   cwd: string | null
   startedAt: string
   lastActiveAt: string
+  /** Wall-clock: first to last record */
   durationMs: number
+  /** Active time: record gaps summed, each capped at IDLE_GAP_CAP_MS */
+  activeDurationMs: number
   messageCount: number
   userMessageCount: number
   assistantMessageCount: number

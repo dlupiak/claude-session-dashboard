@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { Link } from '@tanstack/react-router'
 import type { SessionSummary } from '@/lib/parsers/types'
 import { formatDuration, formatRelativeTime, formatBytes } from '@/lib/utils/format'
+import { ACTIVE_TIME_HINT } from '@/lib/utils/active-time'
 import { usePrivacy } from '@/features/privacy/PrivacyContext'
 import { SourceBadge } from '@/components/ui/SourceBadge'
 import { StatusBadge } from './StatusBadge'
@@ -57,11 +58,17 @@ export function SessionCard({ session }: { session: SessionSummary }) {
       </div>
 
       <div className="mt-3 flex items-center gap-4 text-xs text-gray-400">
-        <span title="Duration">
+        <span
+          title={
+            session.isActive
+              ? 'Elapsed since start'
+              : `${ACTIVE_TIME_HINT}. Wall-clock: ${formatDuration(session.durationMs)}`
+          }
+        >
           {session.isActive ? (
             <RunningTimer startedAt={session.startedAt} />
           ) : (
-            formatDuration(session.durationMs)
+            formatDuration(session.activeDurationMs)
           )}
         </span>
         <span title="Messages">{session.messageCount} msgs</span>

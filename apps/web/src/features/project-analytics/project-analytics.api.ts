@@ -7,9 +7,9 @@ import {
   timeRangeSchema,
   resolveTimeRange,
   isSessionInRange,
-  clipDurationMs,
 } from '@/lib/filters/time-range'
 import type { ResolvedTimeRange } from '@/lib/filters/time-range'
+import { groupOwnedBySession, sessionActiveMs } from '@/lib/utils/active-time'
 
 export interface ProjectAnalytics {
   projectPath: string
@@ -18,7 +18,8 @@ export interface ProjectAnalytics {
   activeSessions: number
   totalMessages: number
   outputTokens: number
-  totalDurationMs: number
+  /** Summed per-session active time (idle gaps capped), in range when ranged */
+  totalActiveMs: number
   firstSessionAt: string
   lastSessionAt: string
   /** Per-model usage of the project's ledger requests in range (for cost estimates) */
@@ -46,6 +47,11 @@ export function aggregateProjectAnalytics(
 ): ProjectAnalyticsResult {
   const inRange = (ts: number) => !range || (range.startMs <= ts && ts <= range.endMs)
   const buckets = new Map<string, ProjectBucket>()
+  const owned = groupOwnedBySession(ledger)
+  const activeMs = (s: LedgerSession) => {
+    const o = owned.get(s.sessionId)
+    return o ? sessionActiveMs(o, range) : 0
+  }
 
   for (const s of ledger.sessions) {
     if (range && !isSessionInRange(s, range)) continue
@@ -72,7 +78,7 @@ export function aggregateProjectAnalytics(
       activeSessions: sessions.filter((s) => s.isActive).length,
       totalMessages: messages,
       outputTokens: requests.reduce((sum, r) => sum + r.usage.outputTokens, 0),
-      totalDurationMs: sessions.reduce((sum, s) => sum + clipDurationMs(s, range), 0),
+      totalActiveMs: sessions.reduce((sum, s) => sum + activeMs(s), 0),
       firstSessionAt: sessions.reduce((min, s) => (s.startedAt < min ? s.startedAt : min), first.startedAt),
       lastSessionAt: sessions.reduce((max, s) => (s.lastActiveAt > max ? s.lastActiveAt : max), first.lastActiveAt),
       tokensByModel: sumRequestTokensByModel(requests),

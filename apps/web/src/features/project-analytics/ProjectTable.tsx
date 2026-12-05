@@ -2,25 +2,26 @@ import { useState, useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { formatDuration, formatRelativeTime, formatTokenCount, formatUSD } from '@/lib/utils/format'
+import { ACTIVE_TIME_HINT } from '@/lib/utils/active-time'
 import { usePrivacy } from '@/features/privacy/PrivacyContext'
 import { settingsQuery } from '@/features/settings/settings.queries'
 import { calculateSessionCost, getMergedPricing } from '@/features/cost-estimation/cost-calculator'
 import type { ProjectAnalytics } from './project-analytics.api'
 
-type SortField = 'projectName' | 'totalSessions' | 'totalMessages' | 'outputTokens' | 'estCost' | 'totalDurationMs' | 'lastSessionAt'
+type SortField = 'projectName' | 'totalSessions' | 'totalMessages' | 'outputTokens' | 'estCost' | 'totalActiveMs' | 'lastSessionAt'
 type SortDir = 'asc' | 'desc'
 
 interface ProjectTableProps {
   projects: ProjectAnalytics[]
 }
 
-const COLUMNS: { key: SortField; label: string; align?: 'right' }[] = [
+const COLUMNS: { key: SortField; label: string; align?: 'right'; title?: string }[] = [
   { key: 'projectName', label: 'Project' },
   { key: 'totalSessions', label: 'Sessions', align: 'right' },
   { key: 'totalMessages', label: 'Messages', align: 'right' },
   { key: 'outputTokens', label: 'Output Tokens', align: 'right' },
   { key: 'estCost', label: 'Est. Cost', align: 'right' },
-  { key: 'totalDurationMs', label: 'Duration', align: 'right' },
+  { key: 'totalActiveMs', label: 'Active time', align: 'right', title: ACTIVE_TIME_HINT },
   { key: 'lastSessionAt', label: 'Last Active', align: 'right' },
 ]
 
@@ -57,8 +58,8 @@ export function ProjectTable({ projects }: ProjectTableProps) {
         case 'estCost':
           cmp = (costs?.get(a.projectPath) ?? 0) - (costs?.get(b.projectPath) ?? 0)
           break
-        case 'totalDurationMs':
-          cmp = a.totalDurationMs - b.totalDurationMs
+        case 'totalActiveMs':
+          cmp = a.totalActiveMs - b.totalActiveMs
           break
         case 'lastSessionAt':
           cmp = a.lastSessionAt.localeCompare(b.lastSessionAt)
@@ -92,6 +93,7 @@ export function ProjectTable({ projects }: ProjectTableProps) {
               <th
                 key={col.key}
                 onClick={() => handleSort(col.key)}
+                title={col.title}
                 className={`cursor-pointer px-4 py-3 text-xs font-medium text-gray-400 hover:text-gray-200 ${
                   col.align === 'right' ? 'text-right' : 'text-left'
                 }`}
@@ -135,7 +137,7 @@ export function ProjectTable({ projects }: ProjectTableProps) {
                 {costs ? `~${formatUSD(costs.get(project.projectPath) ?? 0)}` : '\u2014'}
               </td>
               <td className="px-4 py-3 text-right font-mono text-sm text-gray-300">
-                {formatDuration(project.totalDurationMs)}
+                {formatDuration(project.totalActiveMs)}
               </td>
               <td className="px-4 py-3 text-right text-sm text-gray-400">
                 {formatRelativeTime(project.lastSessionAt)}
