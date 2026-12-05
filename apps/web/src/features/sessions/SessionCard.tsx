@@ -15,6 +15,8 @@ export function SessionCard({ session }: { session: SessionSummary }) {
   const displayCwd = session.cwd
     ? anonymizePath(session.cwd, session.projectName)
     : null
+  // Titles are free text that may name the project, so hide them in privacy mode
+  const title = privacyMode ? null : session.title
   const displayBranch = session.branch ? anonymizeBranch(session.branch) : null
 
   return (
@@ -28,13 +30,17 @@ export function SessionCard({ session }: { session: SessionSummary }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h3 className="truncate text-sm font-semibold text-gray-100">
-              {displayName}
+              {title ?? displayName}
             </h3>
             <StatusBadge isActive={session.isActive} />
             {session.sourceLabel && (
               <SourceBadge sourceLabel={session.sourceLabel} platform={session.sourcePlatform} />
             )}
           </div>
+
+          {title && (
+            <p className="mt-1 truncate text-xs text-gray-400">{displayName}</p>
+          )}
 
           {displayBranch && (
             <p className="mt-1 truncate text-xs text-gray-500">
@@ -60,7 +66,7 @@ export function SessionCard({ session }: { session: SessionSummary }) {
         </span>
         <span title="Messages">{session.messageCount} msgs</span>
         {session.toolCallCount > 0 && (
-          <span title="Tool calls">{session.toolCallCount} tools</span>
+          <span title="Tool calls">{session.toolCallCount} {session.toolCallCount === 1 ? 'tool' : 'tools'}</span>
         )}
         {session.model && (
           <span title="Model" className="truncate font-mono text-gray-500">

@@ -18,7 +18,10 @@ vi.mock('../utils/claude-path', () => ({
 
 vi.mock('../parsers/session-parser', () => ({
   parseSummary: vi.fn(),
-  parseOutputTokens: vi.fn().mockResolvedValue(0),
+}))
+
+vi.mock('../parsers/session-counts', () => ({
+  countSessionFile: vi.fn().mockResolvedValue({ outputTokens: 0 }),
 }))
 
 vi.mock('./active-detector', () => ({
@@ -28,6 +31,7 @@ vi.mock('./active-detector', () => ({
 vi.mock('node:fs', () => ({
   promises: {
     stat: vi.fn(),
+    readFile: vi.fn().mockRejectedValue(new Error('ENOENT')),
   },
 }))
 
@@ -497,6 +501,38 @@ describe('session-scanner', () => {
       const result = await getActiveSessions()
 
       expect(result).toEqual([])
+    })
+  })
+
+  describe('session title', () => {
+    async function scanWith(readFile: () => Promise<string>) {
+      const { scanAllSessions, mockScanProjects, mockParseSummary, mockIsSessionActive, mockStat } =
+        await importScanner()
+      const fs = await import('node:fs')
+      const { countSessionFile } = await import('../parsers/session-counts')
+      vi.mocked(fs.promises.readFile).mockImplementation(readFile as never)
+      vi.mocked(countSessionFile).mockResolvedValue({ title: 'from transcript' } as never)
+      mockScanProjects.mockResolvedValue([makeProject()])
+      mockStat.mockResolvedValue({ mtimeMs: 1000, size: 1024 })
+      mockParseSummary.mockResolvedValue(makeSummary())
+      mockIsSessionActive.mockResolvedValue(false)
+      const result = await scanAllSessions()
+      return { title: result[0].title, readFile: vi.mocked(fs.promises.readFile) }
+    }
+
+    it('prefers custom-title.json next to the transcript', async () => {
+      const { title, readFile } = await scanWith(async () => JSON.stringify({ customTitle: 'from json' }))
+      expect(title).toBe('from json')
+      expect(readFile).toHaveBeenCalledWith(
+        '/mock/projects/-Users-user-myproject/session-abc/custom-title.json',
+        'utf-8',
+      )
+    })
+
+    it('falls back to the transcript title when the json file is missing or blank', async () => {
+      expect((await scanWith(() => Promise.reject(new Error('ENOENT')))).title).toBe('from transcript')
+      vi.resetModules()
+      expect((await scanWith(async () => JSON.stringify({ customTitle: '  ' }))).title).toBe('from transcript')
     })
   })
 

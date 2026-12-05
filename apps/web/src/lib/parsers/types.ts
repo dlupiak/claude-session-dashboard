@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-// --- Session summary (derived from first/last N lines of JSONL) ---
+// --- Session summary (timestamps/metadata from head/tail lines of JSONL; counts from one full streaming pass) ---
 
 export interface SessionSummary {
   sessionId: string
@@ -29,6 +29,8 @@ export interface SessionSummary {
   sourcePlatform?: 'windows' | 'wsl' | 'macos' | 'linux'
   /** Whether this is an interactive (human-driven) session vs a task/subagent session */
   isInteractive: boolean
+  /** User-set session title (custom-title.json, else last `custom-title` transcript record) */
+  title?: string | null
 }
 
 // --- Session detail (full streaming parse) ---
