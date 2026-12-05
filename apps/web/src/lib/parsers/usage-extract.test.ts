@@ -150,10 +150,10 @@ describe('countPatchLines', () => {
     expect(r).toEqual({ added: 2, removed: 2 })
   })
 
-  it('skips file headers defensively', () => {
-    expect(countPatchLines({ structuredPatch: [{ lines: ['--- a/x', '+++ b/x', '+y'] }] })).toEqual({
-      added: 1,
-      removed: 0,
+  it('counts hunk lines whose text starts with dashes or pluses', () => {
+    expect(countPatchLines({ structuredPatch: [{ lines: ['--- removed dashes', '+++ added', '+y'] }] })).toEqual({
+      added: 2,
+      removed: 1,
     })
   })
 

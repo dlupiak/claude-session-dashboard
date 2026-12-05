@@ -172,7 +172,7 @@ export function countPatchLines(toolUseResult: unknown): { added: number; remove
     const lines = (hunk as { lines?: unknown } | null)?.lines
     if (!Array.isArray(lines)) continue
     for (const l of lines) {
-      if (typeof l !== 'string' || l.startsWith('+++ ') || l.startsWith('--- ')) continue
+      if (typeof l !== 'string') continue
       if (l.startsWith('+')) added++
       else if (l.startsWith('-')) removed++
     }
