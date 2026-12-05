@@ -1,0 +1,16 @@
+{
+  // Enforces the core runtime rules: no node/DOM globals (lib ES2022 only, no @types).
+  // Tests live in ../test and are type-checked by apps/web/tsconfig.json instead.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022"],
+    "types": []
+  },
+  "include": ["src"]
+}
