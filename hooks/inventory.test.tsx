@@ -31,7 +31,7 @@ function transcript(withListing: boolean): Line[] {
   return [
     { ...base, type: 'user', uuid: 'u1', timestamp: '2026-01-01T10:00:00.000Z', message: { role: 'user', content: 'hi' } },
     ...(withListing
-      ? [{ ...base, type: 'attachment', uuid: 'at1', timestamp: '2026-01-01T10:00:01.000Z', attachment: { type: 'skill_listing', names: ['x'] } }]
+      ? [{ ...base, type: 'attachment', uuid: 'at1', timestamp: '2026-01-01T10:00:01.000Z', attachment: { type: 'skill_listing', names: ['x', 'gone'] } }]
       : []),
     {
       ...base, type: 'assistant', uuid: 'a1', requestId: 'r1', timestamp: '2026-01-01T10:00:05.000Z',
@@ -142,9 +142,11 @@ test('the pane lists used and available items with scopes, and never a secret', 
   for (const surface of ['terminal', 'desktop', 'mobile'] as const) {
     const text = await paneText($, surface)
     expect(text).toMatch(/Used in session/)
-    expect(text).toMatch(/x\s+skill\s+\[user\]\s+×1/)
-    expect(text).toMatch(/y\s+agent\s+\[project\]\s+×1/)
-    expect(text).toMatch(/srv\s+mcp\s+\[user\]\s+×1/)
+    expect(text).toMatch(/x\s+skill\s+\[user\*\]\s+×1/)
+    expect(text).toMatch(/y\s+agent\s+\[project\*\]\s+×1/)
+    expect(text).toMatch(/srv\s+mcp\s+\[user\*\]\s+×1/)
+    expect(text).toContain("* scope from today's config")
+    expect(text).toMatch(/gone\s+skill\s+\[unknown\] not configured now\s+listed✓/)
     expect(text).toMatch(/Available \(configured now, read \d\d:\d\d\)/)
     expect(text).toMatch(/x\s+skill\s+\[user\] enabled\s+listed✓/)
     expect(text).toMatch(/x\s+skill\s+\[project\] shadowed \(overridden by user\)/)
@@ -163,6 +165,7 @@ test('a transcript without a listing says availability is not recorded', async (
   const text = await paneText($, 'terminal')
   expect(text).toContain("Transcript does not record availability; showing today's config.")
   expect(text).toMatch(/x\s+skill\s+\[user\] enabled\s+listed\?/)
+  expect(text).not.toMatch(/gone/)
 })
 
 test('the kind filter shows one kind', async ($, on) => {

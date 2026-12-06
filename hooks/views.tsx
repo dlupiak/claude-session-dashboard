@@ -334,16 +334,22 @@ export function InventoryView(t: Table, controls: SessionControls, m: InventoryM
     .sort((a, b) => b.used.count - a.used.count || a.name.localeCompare(b.name))
     .map((r) => {
       const tokens = r.used.tokens === null ? '-' : formatTokenCount(r.used.tokens)
-      return `${name(r.name)}  ${r.kind.padEnd(5)}  [${r.scope}]  ×${r.used.count}  ${tokens}`
+      return `${name(r.name)}  ${r.kind.padEnd(5)}  [${r.scope}*]  ×${r.used.count}  ${tokens}`
     })
-  const available = m.inventory.items
-    .filter((it) => isShown(it.kind))
-    .map((it) => {
-      const over = it.shadowedBy ? ` (overridden by ${it.shadowedBy.scope})` : ''
-      const mark = LISTED[`${listed.get(`${it.kind}\0${it.name}`) ?? null}`]
-      const mcp = it.mcp ? `  ${it.mcp.transport} ${it.mcp.endpoint}` : ''
-      return `${name(it.name)}  ${it.kind.padEnd(5)}  [${it.scope}] ${it.state}${over}  listed${mark}${mcp}`
-    })
+  const available = [
+    ...m.inventory.items
+      .filter((it) => isShown(it.kind))
+      .map((it) => {
+        const over = it.shadowedBy ? ` (overridden by ${it.shadowedBy.scope})` : ''
+        const mark = LISTED[`${listed.get(`${it.kind}\0${it.name}`) ?? null}`]
+        const mcp = it.mcp ? `  ${it.mcp.transport} ${it.mcp.endpoint}` : ''
+        return `${name(it.name)}  ${it.kind.padEnd(5)}  [${it.scope}] ${it.state}${over}  listed${mark}${mcp}`
+      }),
+    // listed in the session but absent from today's config: scope not knowable from config
+    ...m.rows
+      .filter((r) => r.configured === null && r.listedInSession && isShown(r.kind))
+      .map((r) => `${name(r.name)}  ${r.kind.padEnd(5)}  [${r.scope}] not configured now  listed${LISTED.true}`),
+  ]
   const readAt = formatClock(Date.parse(m.inventory.resolvedAt)).slice(0, 5)
   return (
     <Box flexDirection="column" gap={1}>
@@ -354,6 +360,7 @@ export function InventoryView(t: Table, controls: SessionControls, m: InventoryM
         ))}
       </Box>
       {Section(t, 'Used in session', used, 'Nothing used in this session')}
+      {used.length > 0 && <Text dimColor>* scope from today's config</Text>}
       {Section(t, `Available (configured now, read ${readAt})`, available, 'Nothing configured')}
       {!m.hasAvailability && <Text dimColor>Transcript does not record availability; showing today's config.</Text>}
     </Box>
