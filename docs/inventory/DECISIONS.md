@@ -72,5 +72,14 @@ Each entry: decision / alternatives / why.
 19. **"Listed" = listed at some point in the session** (union; removals not subtracted). Pending,
     needs-auth and failed MCP servers go to `mcpServersNotConnected`, not `mcpServers`.
 
+20. **Plugin command vs skill of the same name** inside one plugin: the skill wins and the command
+    is marked shadowed (mirrors the non-plugin rule; the docs don't state it for plugins).
+
+21. **Mod reads files ≤ 4 MiB only** (`$.fs.read` limit). A larger `~/.claude.json` is treated as
+    missing in the mod pane, so its local/user MCP servers don't show there. The web app has no limit.
+
 ## Blocked
-(none yet)
+- **Docker flow:** the repo has no Dockerfile or compose file on this branch or its base, so there
+  is no Docker flow to smoke-test. Only the npx flow (`node bin/cli.mjs`, `npm pack --dry-run`) was checked.
+- **Playwright e2e** (`npm run e2e`) was not run: not part of the requested gates; unit tests,
+  build and a manual browser check of the built app were done instead.
