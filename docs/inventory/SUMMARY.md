@@ -31,6 +31,9 @@ attributed tokens and cost).
     each one. `/inventory?project=…&n=10|20|50` is a project matrix (items × last N sessions:
     ● used, ○ listed but not used, · not listed, ? not recorded) with an "Unused but loaded" list.
   - Privacy mode anonymizes project names, home and project paths in sources and warnings.
+  - Git worktree sessions (`<repo>/.claude/worktrees/<name>`) are grouped under their parent repo
+    in the sessions list, project analytics and inventory. The project matrix reads the repo's
+    config; the session Inventory tab reads the worktree's and names the worktree (#23).
 - **Mod**: `/inventory [session-id|last]` opens the `Inventory` pane. It uses only Box, Text and
   Button, so it works on all surfaces. It has a session picker and a kind filter. Its "Used in
   session" scopes are marked `*` (today's config), and "Available (configured now, read HH:MM)"
@@ -58,7 +61,7 @@ In that session, run `/inventory`. You can also run `/inventory last` or `/inven
 Results at the last commit:
 - typecheck passes (web + core).
 - lint: 0 errors, 13 `react-refresh` warnings in route, privacy and theme files. Those files already had the warning; the new `inventory.tsx` route gets the same one.
-- 1038 unit tests pass.
+- 1063 unit tests pass.
 - The build succeeds, and the client bundle has no `os.homedir`.
 - `claude plugin validate`: passed with warnings, all also present at the base commit: 13 type warnings in `hooks/register.test.tsx`, plus README and icon notes on the isolated copy.
 - 33 mod tests pass.
@@ -106,9 +109,14 @@ Results at the last commit:
 13. "Listed" means at any point in the session. Not-connected MCP servers are kept separate (#19).
 14. Within one plugin, a skill shadows a command of the same name (#20). The mod's 4 MiB read limit (#21).
 15. Blocked: Docker (no files), e2e not run.
+16. Worktrees are detected only by the `.claude/worktrees/` path convention and grouped under their repo (#23).
 
 ## Commits on the branch
 ```
+c784b7c feat(inventory): group worktree sessions under their parent repo
+ca28a5b feat(project-analytics): group worktree sessions under their parent repo
+aa9e70a feat(sessions): group worktree sessions under their parent repo
+c296d19 feat(core): derive parent repo and worktree name from a session cwd
 4f31526 fix(web): keep node-only modules out of the client bundle for the inventory tab
 76d268c docs(inventory): record review-driven decisions
 e96a8e0 fix(mod): mark inventory scopes as today's config and show listed items no longer configured

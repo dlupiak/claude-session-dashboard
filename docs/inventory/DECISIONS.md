@@ -88,6 +88,23 @@ Each entry: decision / alternatives / why.
     labelled `builtin`; connector display names are not in transcripts, so connectors show by UUID.
     The entrypoint is kept on `SessionAvailability`, so sessions without listing records stay `unknown`.
 
+23. **Git worktrees are grouped under their parent repo.** Claude Code creates worktrees at
+    `<repo>/.claude/worktrees/<name>`, and each gets its own `~/.claude/projects` dir. A session whose
+    recorded cwd contains `/.claude/worktrees/<name>` (either separator) is grouped under `<repo>`
+    (`repoOf` in `packages/core/src/worktree.ts`); any other cwd is its own repo; no cwd falls back
+    to the decoded project dir. Sessions list (dropdown, filter, card), project analytics and the
+    inventory picker, matrix and global "used in projects" group by repo. The project matrix reads
+    config from the repo path (the main checkout), derived on the server from the transcript cwd
+    (#18 holds). The session Inventory tab keeps reading the session's own cwd (the worktree
+    checkout) and names the worktree and its repo. Matrix and card links keep each session's own
+    project dir path, which locates its transcript.
+    Alt: `git worktree list`, reading the worktree's `.git` file, or the transcript `isWorktree`
+    flag. Why: the path is recorded even after the worktree is deleted, and it needs no filesystem
+    or git access (the app only reads `~/.claude`); `isWorktree` could confirm detection later.
+    Caveats: worktrees made outside `.claude/worktrees/` are not grouped; a plain-checkout cwd is
+    now its repo, so names come from the real cwd instead of the lossy decoded dir name
+    (`my-app`, not `app`); a session started in a repo subdirectory stays its own project.
+
 ## Blocked
 - **Docker flow:** the repo has no Dockerfile or compose file on this branch or its base, so there
   is no Docker flow to smoke-test. Only the npx flow (`node bin/cli.mjs`, `npm pack --dry-run`) was checked.
