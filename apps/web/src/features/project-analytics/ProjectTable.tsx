@@ -118,6 +118,11 @@ export function ProjectTable({ projects }: ProjectTableProps) {
                 >
                   {anonymizeProjectName(project.projectName)}
                 </Link>
+                {project.worktrees > 0 && (
+                  <span title="Git worktree sessions grouped under this repo" className="ml-2 text-[10px] text-gray-500">
+                    +{project.worktrees} {project.worktrees === 1 ? 'worktree' : 'worktrees'}
+                  </span>
+                )}
                 {project.activeSessions > 0 && (
                   <span className="ml-2 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
                     {project.activeSessions} active

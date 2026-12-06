@@ -29,6 +29,26 @@ describe('aggregateProjectAnalytics', () => {
     expect(r.projects.find((p) => p.projectPath === '/b')?.totalSessions).toBe(1)
   })
 
+  it('groups worktree sessions under their parent repo and counts worktrees', () => {
+    const wt = (id: string, name: string, start: string) =>
+      session(id, `/app//claude/worktrees/${name}`, start, start, { repoPath: '/app', repoName: 'app', worktree: name })
+    const r = run([
+      session('1', '/app', local(2026, 1, 1), local(2026, 1, 1, 1), { repoPath: '/app', repoName: 'app' }),
+      wt('2', 'fix-a', local(2026, 1, 2)),
+      wt('3', 'fix-a', local(2026, 1, 3)),
+      { ...wt('4', 'fix-b', local(2026, 1, 4)), messages: [msg('m1', local(2026, 1, 4))], requests: [req('r1', local(2026, 1, 4), 1, 7)] },
+    ])
+    expect(r.projects).toHaveLength(1)
+    expect(r.projects[0]).toMatchObject({
+      projectPath: '/app',
+      projectName: 'app',
+      totalSessions: 4,
+      worktrees: 2,
+      totalMessages: 1,
+      outputTokens: 7,
+    })
+  })
+
   it('sums owned messages and active time, and finds first/last timestamps', () => {
     const s1 = session('1', '/a', local(2026, 1, 1, 10), local(2026, 1, 1, 11), {
       messages: [msg('m1', local(2026, 1, 1, 10, 5)), msg('m2', local(2026, 1, 1, 10, 6))],
@@ -95,7 +115,7 @@ describe('aggregateProjectAnalytics', () => {
     })
 
     it('counts shared output once within the same project', () => {
-      const sameProjectFork = { ...fork, projectPath: '/a', projectName: 'a' }
+      const sameProjectFork = { ...fork, projectPath: '/a', projectName: 'a', repoPath: '/a', repoName: 'a' }
       const [p] = run([parent, sameProjectFork]).projects
       expect(p.outputTokens).toBe(307)
       expect(p.tokensByModel.opus.apiCalls).toBe(3)
@@ -105,7 +125,7 @@ describe('aggregateProjectAnalytics', () => {
       const m = msg('shared-u', local(2026, 3, 1, 10, 30))
       const [p] = run([
         { ...parent, messages: [m] },
-        { ...fork, projectPath: '/a', messages: [m, msg('own-u', local(2026, 3, 2, 10, 30))] },
+        { ...fork, projectPath: '/a', repoPath: '/a', messages: [m, msg('own-u', local(2026, 3, 2, 10, 30))] },
       ]).projects
       expect(p.totalMessages).toBe(2)
     })

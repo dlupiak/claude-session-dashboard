@@ -47,10 +47,16 @@ export function ledgerSession(
   lastActiveAt: string,
   overrides: Partial<LedgerSession> = {},
 ): LedgerSession {
+  const projectPath = overrides.projectPath ?? '/p'
+  const projectName = overrides.projectName ?? 'p'
   return {
     sessionId,
-    projectPath: '/p',
-    projectName: 'p',
+    projectPath,
+    projectName,
+    // a plain checkout unless overridden: repo = project
+    repoPath: projectPath,
+    repoName: projectName,
+    worktree: null,
     startedAt,
     lastActiveAt,
     isActive: false,

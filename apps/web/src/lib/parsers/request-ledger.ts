@@ -18,6 +18,9 @@ export interface LedgerSession {
   sessionId: string
   projectPath: string
   projectName: string
+  repoPath: string
+  repoName: string
+  worktree: string | null
   startedAt: string
   lastActiveAt: string
   isActive: boolean
@@ -197,6 +200,9 @@ async function loadLedgerUncached(): Promise<Ledger> {
         sessionId: s.sessionId,
         projectPath: s.projectPath,
         projectName: s.projectName,
+        repoPath: s.repoPath,
+        repoName: s.repoName,
+        worktree: s.worktree,
         startedAt: s.startedAt,
         lastActiveAt: s.lastActiveAt,
         isActive: s.isActive,
