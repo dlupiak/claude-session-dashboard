@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
+import { repoOf } from '@core/worktree'
 import { useQuery } from '@tanstack/react-query'
 import { sessionDetailQuery } from '@/features/session-detail/session-detail.queries'
 import { TimelineEventsChart } from '@/features/session-detail/timeline-chart'
@@ -82,6 +83,11 @@ function SessionDetailPage() {
     : 0
   const activeMs = activeDurationMs(timestampsMs)
 
+  // Worktree sessions show their parent repo, like the sessions list (DECISIONS #23)
+  const repo = detail.cwd
+    ? repoOf(detail.cwd)
+    : { repoName: detail.projectName, worktree: null }
+
   return (
     <div>
       {isActive && <ActiveSessionBanner />}
@@ -95,11 +101,19 @@ function SessionDetailPage() {
           >
             &larr; Sessions
           </Link>
-          <h1 className="mt-1 text-xl font-bold text-gray-100">
-            {privacyMode
-              ? anonymizeProjectName(detail.projectName)
-              : detail.projectName}
-          </h1>
+          <div className="mt-1 flex items-center gap-2">
+            <h1 className="text-xl font-bold text-gray-100">
+              {privacyMode ? anonymizeProjectName(repo.repoName) : repo.repoName}
+            </h1>
+            {repo.worktree && (
+              <span
+                title="Git worktree"
+                className="max-w-60 truncate rounded bg-gray-800 px-1.5 py-0.5 font-mono text-[10px] text-gray-400"
+              >
+                worktree {anonymizeBranch(repo.worktree)}
+              </span>
+            )}
+          </div>
           <div className="mt-1 flex items-center gap-3 text-xs text-gray-400">
             {detail.branch && (
               <span className="font-mono">{anonymizeBranch(detail.branch)}</span>
