@@ -222,6 +222,8 @@ export interface SessionDetail {
   projectPath: string
   projectName: string
   branch: string | null
+  /** Working directory of the first transcript line that records one (the project path the session ran in). */
+  cwd?: string
   /** Whether this is an interactive (human-driven) session vs a task/subagent session */
   isInteractive: boolean
   turns: Turn[]

@@ -144,6 +144,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
   const modelsSet = new Set<string>()
   let contextModelName = 'unknown'
   let branch: string | null = null
+  let cwd: string | undefined
   // One record per distinct API request, shared by the main and all subagent transcripts
   const requestMap: RequestMap = new Map()
 
@@ -205,6 +206,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
     if (!msg || msg.type === 'file-history-snapshot') return
 
     if (msg.gitBranch && !branch) branch = msg.gitBranch
+    if (msg.cwd && !cwd) cwd = msg.cwd
 
     for (const n of parseTaskNotifications(msg)) {
       for (const key of [n.toolUseId, n.taskId]) {
@@ -674,6 +676,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
       projectPath: opts.projectPath,
       projectName: opts.projectName,
       branch,
+      ...(cwd ? { cwd } : {}),
       isInteractive: opts.isInteractive ?? detectInteractive([...headLines, ...tailLines]),
       turns: [...turns],
       totalTokens,
