@@ -43,6 +43,14 @@ Sessions that start sharp gradually get worse as the context window fills up sil
 
 ![Per-Project Analytics](screenshots/stats-projects.png)
 
+**Skill, agent and MCP inventory**
+- For each session: which skills, subagents and MCP servers were available to the model, and which were actually used (count, first and last use, attributed tokens and cost)
+- Where each one comes from: built-in, managed, user, project, local or plugin (`name@marketplace`), with overridden items marked as shadowed
+- Per-project matrix of the last N sessions and an "unused but loaded" list, to find what costs context and never runs
+- Scopes come from your config as it is today and are labelled "configured now"; MCP credentials, env, headers and URLs are never shown, only the host or command name
+
+![Inventory](screenshots/inventory.png)
+
 **Cost estimation**
 - Configurable per-model API pricing
 - Subscription tier support (Free, Pro, Max 5x/20x)
@@ -66,12 +74,13 @@ The repo also ships a Claude Code mod that shows the current session inside Clau
 |---|---|
 | `/timeline [session-id\|last]` | Gantt-style timeline of the main agent and every subagent dispatch: start/end, duration, tokens, status. Zoom (all / last 10 min) and pick an agent for its details. |
 | `/session-stats [session-id\|last]` | Context fill (input / output / cache read / cache write), estimated cost so far, model mix and top tools. |
+| `/inventory [session-id\|last]` | Skills, subagents and MCP servers used in the session and available to it, with the scope each comes from. |
 
-With no argument both commands show the current session and update live as it grows; `last` is the most recent other session in the same project. Both are user commands only: the mod registers no tool Claude can call.
+With no argument the commands show the current session and update live as it grows; `last` is the most recent other session in the same project. All are user commands only: the mod registers no tool Claude can call.
 
 The desktop app and VS Code draw the timeline as an SVG chart; the terminal draws block-character bars and a table. Pricing and subscription tier come from `~/.claude-dashboard/settings.json`, the same file the web dashboard's Settings page writes.
 
-**Security and privacy.** Claude Code mods are not sandboxed: they run with your user's permissions. This mod is strictly read-only. It only reads files under `~/.claude/projects/` and `~/.claude-dashboard/settings.json`; it writes no files, makes no network requests, starts no processes and sends no telemetry. The only thing it stores is your last zoom level, in Claude Code's plugin store.
+**Security and privacy.** Claude Code mods are not sandboxed: they run with your user's permissions. This mod is strictly read-only. It only reads files under `~/.claude/projects/` and `~/.claude-dashboard/settings.json`, and for `/inventory` the Claude Code config that defines skills, agents and MCP servers (`~/.claude/`, `~/.claude.json`, the project's `.claude/` and `.mcp.json`, installed plugins and the managed settings directory). It never reads or shows MCP env values, headers or credentials; it writes no files, makes no network requests, starts no processes and sends no telemetry. The only thing it stores is your last zoom level, in Claude Code's plugin store.
 
 ## Install and CLI options
 
@@ -118,7 +127,7 @@ To update, run `git pull`, then `npm install && npm run build` in `apps/web`.
 ## Privacy
 
 - Runs entirely on localhost
-- Read-only: only reads `~/.claude`, never modifies Claude Code data
+- Read-only: reads `~/.claude`, plus `~/.claude.json`, project `.claude/` and `.mcp.json` files and the managed settings directory for the inventory; never modifies Claude Code data
 - No telemetry, no network requests
 - Settings and cache live in `~/.claude-dashboard/`
 
