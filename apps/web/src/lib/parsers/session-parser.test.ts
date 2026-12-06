@@ -1379,6 +1379,27 @@ describe('current Claude Code format compatibility', () => {
     return parseDetail(file, 's1', '/tmp/proj', 'proj')
   }
 
+  describe('repo and worktree', () => {
+    it('groups a worktree session under its parent repo', async () => {
+      const file = writeSession([userLine({ cwd: '/home/u/code/app/.claude/worktrees/fix-x-abc123/apps/web' })])
+      expect(await summary(file)).toMatchObject({
+        repoPath: '/home/u/code/app',
+        repoName: 'app',
+        worktree: 'fix-x-abc123',
+      })
+    })
+
+    it('uses the cwd as the repo for a plain checkout', async () => {
+      const file = writeSession([userLine({ cwd: '/home/u/code/my-app' })])
+      expect(await summary(file)).toMatchObject({ repoPath: '/home/u/code/my-app', repoName: 'my-app', worktree: null })
+    })
+
+    it('falls back to the project path and name without a cwd', async () => {
+      const file = writeSession([userLine({ cwd: undefined })])
+      expect(await summary(file)).toMatchObject({ repoPath: '/tmp/proj', repoName: 'proj', worktree: null })
+    })
+  })
+
   describe('interactive detection', () => {
     it('treats claude-desktop session with queue-operation lines as interactive', async () => {
       const file = writeSession([

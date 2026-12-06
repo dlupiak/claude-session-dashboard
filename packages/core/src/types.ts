@@ -6,6 +6,11 @@ export interface SessionSummary {
   sessionId: string
   projectPath: string
   projectName: string
+  /** Parent repo for a git worktree session (`<repo>/.claude/worktrees/<name>`), else the cwd; projectPath without a cwd */
+  repoPath: string
+  repoName: string
+  /** Worktree name, or null when the session did not run in a worktree */
+  worktree: string | null
   branch: string | null
   cwd: string | null
   startedAt: string
