@@ -1,7 +1,7 @@
 {
   "name": "session-dashboard",
-  "version": "0.1.1",
-  "description": "Session timeline and stats panes inside Claude Code (read-only, local-only)",
+  "version": "0.2.0",
+  "description": "Session timeline, stats and skills/agents/MCP inventory panes inside Claude Code (read-only, local-only)",
   "author": { "name": "Dmytro Lupiak" },
   "homepage": "https://github.com/dlupiak/claude-session-dashboard",
   "repository": "https://github.com/dlupiak/claude-session-dashboard",

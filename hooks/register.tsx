@@ -1,4 +1,4 @@
-// session-dashboard: /timeline and /session-stats panes. Strictly read-only: only $.fs read/stat/list/exists.
+// session-dashboard: /timeline, /session-stats and /inventory panes. Strictly read-only: only $.fs read/stat/list/exists.
 import { atom, read, update } from 'claude-code'
 import type { CommandRunInput, CommandRunResult, EngineInterface, Register, RenderSurface, Timer } from 'claude-code'
 import {
@@ -15,16 +15,21 @@ import type { SessionChoice, Source } from './session-source'
 import type { SessionDetail } from '../packages/core/src/types'
 import { buildTimelineRows, zoomWindow } from './timeline'
 import type { Zoom } from './timeline'
-import { MessageView, StatsView, TimelineView } from './views'
-import type { Choice, SessionControls } from './views'
+import { InventoryView, MessageView, StatsView, TimelineView } from './views'
+import type { Choice, InventoryKindFilter, SessionControls } from './views'
+import { loadInventory } from './inventory'
+import { extractUsage, joinInventory } from '../packages/core/src/inventory'
+import { getMergedPricing } from '../packages/core/src/pricing'
 
 const TIMELINE = 'session-dashboard-timeline'
 const STATS = 'session-dashboard-stats'
-const PANES = new Set([TIMELINE, STATS])
+const INVENTORY = 'session-dashboard-inventory'
+const PANES = new Set([TIMELINE, STATS, INVENTORY])
 
 const sessionAtom = atom({ plugin: 'session-dashboard', key: 'session' } as const, '')
 const agentAtom = atom({ plugin: 'session-dashboard', key: 'agent' } as const, '')
 const zoomAtom = atom({ plugin: 'session-dashboard', key: 'zoom' } as const, 'all')
+const kindAtom = atom({ plugin: 'session-dashboard', key: 'inventoryKind' } as const, 'all')
 const versionAtom = atom({ plugin: 'session-dashboard', key: 'version' } as const, 0)
 
 type Dollar = EngineInterface
@@ -185,6 +190,12 @@ export const register: Register = (on) => {
       argumentHint: '[session-id|last]',
       immediate: true,
     })
+    await $.command.register({
+      name: 'inventory',
+      description: 'Skills, agents and MCP servers used in a session and configured now (read-only)',
+      argumentHint: '[session-id|last]',
+      immediate: true,
+    })
     const savedZoom = await $.store.get('zoom').catch(() => undefined)
     if (isZoom(savedZoom)) await update($, zoomAtom, () => savedZoom)
     return next(e)
@@ -192,6 +203,7 @@ export const register: Register = (on) => {
 
   on('command.run', { command: 'timeline' }, ($, e) => openPane($, e, TIMELINE, 'Session timeline'))
   on('command.run', { command: 'session-stats' }, ($, e) => openPane($, e, STATS, 'Session stats'))
+  on('command.run', { command: 'inventory' }, ($, e) => openPane($, e, INVENTORY, 'Inventory'))
 
   on('ui.render', { component: 'Pane', requestId: TIMELINE }, async ($, e) => {
     const t = $.ui.resolve(e)
@@ -228,6 +240,28 @@ export const register: Register = (on) => {
       return StatsView(t, p.controls, p.src.detail, p.src.pricing, e.props.bodyColumns)
     } catch (err) {
       return MessageView(t, null, `Stats unavailable: ${errorText(err)}`)
+    }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: INVENTORY }, async ($, e) => {
+    const t = $.ui.resolve(e)
+    try {
+      const p = await prepare($, e.surface)
+      if (p.kind === 'message') return MessageView(t, p.controls, p.text)
+      const { detail } = p.src
+      const projectPath = detail.cwd ?? (p.isLive ? await $.session.cwd() : '')
+      const [inventory, kind] = await Promise.all([loadInventory($, projectPath), read($, kindAtom), refreshPricing($, p.src)])
+      const usage = extractUsage(detail, getMergedPricing(p.src.pricing))
+      return InventoryView(t, p.controls, {
+        inventory,
+        rows: joinInventory(inventory, detail.availability, usage),
+        hasAvailability: detail.availability !== undefined,
+        kind,
+        bodyColumns: e.props.bodyColumns,
+        onKind: (k: InventoryKindFilter) => void update($, kindAtom, () => k).catch(() => undefined),
+      })
+    } catch (err) {
+      return MessageView(t, null, `Inventory unavailable: ${errorText(err)}`)
     }
   })
 }

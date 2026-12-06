@@ -4,6 +4,7 @@ import { formatTokenCount } from '../packages/core/src/format'
 import { calculateSessionCost, getMergedPricing, sumCategoryTokens } from '../packages/core/src/pricing'
 import type { PricingSettings } from '../packages/core/src/pricing'
 import type { SessionDetail } from '../packages/core/src/types'
+import type { Inventory, InventoryKind, InventoryRow } from '../packages/core/src/inventory'
 import {
   STATUS_COLORS,
   formatClock,
@@ -281,6 +282,80 @@ export function StatsView(
         {tools.length === 0 && <Text dimColor>No tool calls yet</Text>}
         {tools.map(([name, n]) => bar(name, n / maxTool, String(n), '#b07cc5'))}
       </Box>
+    </Box>
+  )
+}
+
+// --- inventory ---
+
+export type InventoryKindFilter = 'all' | InventoryKind
+
+export interface InventoryModel {
+  inventory: Inventory
+  rows: InventoryRow[]
+  /** False when the transcript records no listing (listed shows '?'). */
+  hasAvailability: boolean
+  kind: InventoryKindFilter
+  bodyColumns: number
+  onKind: (kind: InventoryKindFilter) => void
+}
+
+const KIND_FILTERS: InventoryKindFilter[] = ['all', 'skill', 'agent', 'mcp']
+const MAX_SECTION_ROWS = 30
+const LISTED = { true: '✓', false: '✗', null: '?' } as const
+
+function Section(t: Table, title: string, lines: string[], empty: string) {
+  const { Box, Text } = t
+  const shown = lines.slice(0, MAX_SECTION_ROWS)
+  return (
+    <Box flexDirection="column">
+      <Text bold>{title}</Text>
+      {lines.length === 0 && <Text dimColor>{empty}</Text>}
+      {shown.map((line) => (
+        <Text mono wrap="truncate">
+          {line}
+        </Text>
+      ))}
+      {lines.length > shown.length && <Text dimColor>+{lines.length - shown.length} more</Text>}
+    </Box>
+  )
+}
+
+export function InventoryView(t: Table, controls: SessionControls, m: InventoryModel) {
+  const { Box, Button, Text } = t
+  const longest = Math.max(4, ...m.rows.map((r) => [...r.name].length), ...m.inventory.items.map((it) => [...it.name].length))
+  const nameCols = Math.min(longest, Math.max(12, Math.min(32, m.bodyColumns - 48)))
+  const name = (n: string) => truncate(n, nameCols).padEnd(nameCols)
+  const isShown = (kind: InventoryKind) => m.kind === 'all' || m.kind === kind
+  const listed = new Map(m.rows.map((r) => [`${r.kind}\0${r.name}`, r.listedInSession]))
+
+  const used = m.rows
+    .flatMap((r) => (r.used && isShown(r.kind) ? [{ ...r, used: r.used }] : []))
+    .sort((a, b) => b.used.count - a.used.count || a.name.localeCompare(b.name))
+    .map((r) => {
+      const tokens = r.used.tokens === null ? '-' : formatTokenCount(r.used.tokens)
+      return `${name(r.name)}  ${r.kind.padEnd(5)}  [${r.scope}]  ×${r.used.count}  ${tokens}`
+    })
+  const available = m.inventory.items
+    .filter((it) => isShown(it.kind))
+    .map((it) => {
+      const over = it.shadowedBy ? ` (overridden by ${it.shadowedBy.scope})` : ''
+      const mark = LISTED[`${listed.get(`${it.kind}\0${it.name}`) ?? null}`]
+      const mcp = it.mcp ? `  ${it.mcp.transport} ${it.mcp.endpoint}` : ''
+      return `${name(it.name)}  ${it.kind.padEnd(5)}  [${it.scope}] ${it.state}${over}  listed${mark}${mcp}`
+    })
+  const readAt = formatClock(Date.parse(m.inventory.resolvedAt)).slice(0, 5)
+  return (
+    <Box flexDirection="column" gap={1}>
+      {Picker(t, controls.surface, 'session', 'Session ', controls.sessions, controls.session, controls.onSession)}
+      <Box flexDirection="row" gap={1}>
+        {KIND_FILTERS.map((k) => (
+          <Button key={`kind-${k}`} label={k} variant={m.kind === k ? 'primary' : 'secondary'} onPress={() => m.onKind(k)} />
+        ))}
+      </Box>
+      {Section(t, 'Used in session', used, 'Nothing used in this session')}
+      {Section(t, `Available (configured now, read ${readAt})`, available, 'Nothing configured')}
+      {!m.hasAvailability && <Text dimColor>Transcript does not record availability; showing today's config.</Text>}
     </Box>
   )
 }
