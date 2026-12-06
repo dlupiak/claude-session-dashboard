@@ -51,5 +51,18 @@ Each entry: decision / alternatives / why.
     `claude`, `statusline-setup`, `claude-code-guide`, `web-fetch`) and merged with transcript
     `builtInTypes`.
 
+14. **Plugin MCP item names are `plugin:<plugin>:<server>`**, the form Claude Code itself writes to
+    `disabledMcpServers` (checked against the real `~/.claude.json` format, not copied). Why:
+    avoids collisions with user server names and makes the disable lookup exact.
+
+15. **Typed slash commands** (`<command-name>/x</command-name>`) count as skill usage only when the
+    name matches a configured or listed skill; otherwise they are built-in commands and dropped.
+
+16. **Enable/disable state applies after precedence**: a disabled project server does not hand its
+    name to a lower-scope server of the same name.
+
+17. **URLs parsed by regex in core** (no `URL` global in the mod runtime). Unparseable URL → empty
+    endpoint. Non-default ports kept in the host.
+
 ## Blocked
 (none yet)

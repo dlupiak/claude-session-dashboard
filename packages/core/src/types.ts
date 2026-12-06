@@ -251,6 +251,27 @@ export interface SessionDetail {
   claudeCodeCost?: ClaudeCodeCost
   /** approx., Edit/Write/MultiEdit results incl. subagents; `estimated` when any count came from tool_use inputs (no toolUseResult); absent when no edit result matched */
   linesChanged?: { added: number; removed: number; estimated?: boolean }
+  /** What the session offered the model (listing attachments); absent when the transcript has no such records. */
+  availability?: SessionAvailability
+  /** Slash commands typed in the main transcript (`<command-name>/x</command-name>`), name without '/'; absent when none. */
+  typedCommands?: { name: string; timestamp: string }[]
+}
+
+/** Names offered to the model during a session, from listing attachments (sorted, unique). */
+export interface SessionAvailability {
+  /** Union of skill_listing.names */
+  skills: string[]
+  /** agent_listing_delta addedTypes ∪ builtInTypes ∪ builtInPluginTypes */
+  agents: string[]
+  /** builtInTypes ∪ builtInPluginTypes */
+  builtInAgents: string[]
+  /** mcp_instructions_delta names, deferred_tools_delta pending/needsAuth/failed servers, and server segments of mcp__ tool names */
+  mcpServers: string[]
+  /** mcp__* tool names from deferred_tools_delta and api-request-shape */
+  mcpTools: string[]
+  /** invoked_skills entries whose path starts with 'bundled:' */
+  bundledSkills: string[]
+  firstRecordedAt: string
 }
 
 /** Claude Code's own cost (`cost-state` records): last record per process, summed over processes. */
@@ -311,6 +332,7 @@ export interface RawJsonlMessage {
     | 'cost-state'
     | 'pr-link'
     | 'attachment'
+    | 'api-request-shape'
   uuid?: string
   parentUuid?: string
   sessionId?: string
@@ -421,7 +443,25 @@ export interface RawJsonlMessage {
   fallbackModel?: string
   apiRefusalCategory?: string
   /** attachment lines (hook runs) */
-  attachment?: { type?: string; hookName?: string; hookEvent?: string; exitCode?: number; durationMs?: number }
+  attachment?: {
+    type?: string
+    hookName?: string
+    hookEvent?: string
+    exitCode?: number
+    durationMs?: number
+    /** Listing attachments (skill_listing, agent_listing_delta, deferred_tools_delta, mcp_instructions_delta, invoked_skills); shapes vary, read defensively */
+    names?: unknown
+    addedTypes?: unknown
+    builtInTypes?: unknown
+    builtInPluginTypes?: unknown
+    addedNames?: unknown
+    pendingMcpServers?: unknown
+    needsAuthMcpServers?: unknown
+    failedMcpServers?: unknown
+    skills?: unknown
+  }
+  /** api-request-shape lines: tool list sent to the API */
+  shape?: { tools?: unknown }
   /** system api_error lines */
   error?: { message?: string; formatted?: string }
   /** cost-state lines: cumulative cost of the Claude Code process identified by startTime */
