@@ -148,4 +148,11 @@ describe('findSessionFile', () => {
 
     expect(result).toBeNull()
   })
+
+  it.each(['../../etc/passwd', 'a/b', 'a\\b', 'x.jsonl', '', 'id\0'])('rejects unsafe session id %j', async (id) => {
+    mockGetDataSources.mockResolvedValue([makeSource()])
+    mockReaddirSync.mockReturnValue(['-Users-user-myproject'])
+    mockExistsSync.mockReturnValue(true)
+    expect(await findSessionFile(id, '/Users/user/myproject')).toBeNull()
+  })
 })

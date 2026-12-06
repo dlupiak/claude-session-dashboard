@@ -15,10 +15,14 @@ import type { DataSource } from '@/lib/utils/claude-path'
  *
  * Returns the file path and directory name, or null if not found.
  */
+/** Plain session id: no separators, dots or NUL, so it can't leave the project directory. */
+export const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]+$/
+
 export async function findSessionFile(
   sessionId: string,
   projectPath: string,
 ): Promise<{ path: string; dirName: string } | null> {
+  if (path.basename(sessionId) !== sessionId || !SESSION_ID_PATTERN.test(sessionId)) return null
   const sources = await getDataSources()
 
   for (const source of sources) {
