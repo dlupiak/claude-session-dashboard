@@ -316,11 +316,22 @@ async function resolveSkills(r: Reader, ctx: InventoryContext, plugins: PluginIn
 
   const items = cands.map((c) => c.item)
   for (const p of plugins) {
+    const skills = new Map<string, InventoryItem>()
     for (const s of await skillDirs(r, `${p.installPath}/skills`)) {
-      items.push({ ...pluginItem(p, 'skill', pluginName(p.name, s.fm.name || s.dir), s.path), ...(s.fm.description && { description: truncate(s.fm.description) }) })
+      const item = { ...pluginItem(p, 'skill', pluginName(p.name, s.fm.name || s.dir), s.path), ...(s.fm.description && { description: truncate(s.fm.description) }) }
+      skills.set(item.name, item)
+      items.push(item)
     }
     for (const f of await walkMd(r, `${p.installPath}/commands`)) {
-      items.push(pluginItem(p, 'skill', pluginName(p.name, [...f.segs, f.base].join(':')), f.path))
+      const item = pluginItem(p, 'skill', pluginName(p.name, [...f.segs, f.base].join(':')), f.path)
+      const skill = skills.get(item.name)
+      if (skill && item.state === 'enabled') {
+        // A plugin shipping both skills/<x>/SKILL.md and commands/<x>.md: the skill wins, as in other scopes.
+        item.state = 'shadowed'
+        item.stateReason = 'plugin skill wins over plugin command'
+        item.shadowedBy = { scope: 'plugin', source: skill.source }
+      }
+      items.push(item)
     }
   }
   return items

@@ -152,6 +152,7 @@ describe('resolveInventory: plugins', () => {
     [`${PLUG}/skills/renamed/SKILL.md`]: md({ name: 'publish' }),
     [`${PLUG}/skills/pre/SKILL.md`]: md({ name: 'toolkit:prefixed' }),
     [`${PLUG}/commands/hello.md`]: 'Hello',
+    [`${PLUG}/commands/ship.md`]: 'Ship command',
     [`${PLUG}/agents/review/strict.md`]: md({ name: 'strict' }),
     [`${PLUG}/agents/plain.md`]: md({}),
     [`${PLUG2}/skills/query/SKILL.md`]: md({ name: 'query' }),
@@ -166,6 +167,13 @@ describe('resolveInventory: plugins', () => {
     expect(find(items, 'skill', 'toolkit:hello').scope).toBe('plugin')
     expect(find(items, 'agent', 'toolkit:review:strict').scope).toBe('plugin')
     expect(find(items, 'agent', 'toolkit:plain').scope).toBe('plugin')
+  })
+
+  it('shadows a plugin command by the same plugin\'s skill of that name', async () => {
+    const { items } = await resolveInventory(memoryIO(files), ctx)
+    const ships = items.filter((i) => i.kind === 'skill' && i.name === 'toolkit:ship')
+    expect(ships.map((i) => i.state).sort()).toEqual(['enabled', 'shadowed'])
+    expect(ships.find((i) => i.state === 'shadowed')!.source).toMatch(/commands\/ship\.md$/)
   })
 
   it('marks a plugin disabled in project settings while enabled in user settings', async () => {
