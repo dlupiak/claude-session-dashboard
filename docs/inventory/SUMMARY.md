@@ -73,7 +73,7 @@ Results at the last commit:
   nested `.claude/skills`, `--add-dir`, `--agents`, `--settings`, `--mcp-config`, MDM/registry and
   server-managed settings are not read.
 - **claude.ai connectors and bundled skills** are not on disk. They appear only when a transcript
-  lists or uses them.
+  lists or uses them. Connectors show by UUID (no display name in transcripts).
 - **"Listed" means listed at any point in the session.** Removals in listing deltas are not
   subtracted.
 - **MCP availability matching is name-based.** A server only seen through tool names whose name

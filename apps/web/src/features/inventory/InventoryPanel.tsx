@@ -64,8 +64,8 @@ function AvailableTable({ label, rows, anonymizePath }: { label: string; rows: I
               <td className={TD}>{r.kind}</td>
               <td className={TD}><ScopeBadge scope={r.scope} pluginId={c?.plugin?.id} /></td>
               <td className={TD}>{c ? <StateBadge item={c} /> : <span className="whitespace-nowrap text-[10px] text-gray-500">not configured now</span>}</td>
-              <td className={`${TD} max-w-56 truncate font-mono text-[10px] text-gray-500`} title={c ? itemSource(c, anonymizePath) : undefined}>
-                {c ? itemSource(c, anonymizePath) : '—'}
+              <td className={`${TD} max-w-56 truncate font-mono text-[10px] text-gray-500`} title={c ? itemSource(c, anonymizePath) : r.sourceNote}>
+                {c ? itemSource(c, anonymizePath) : (r.sourceNote ?? '—')}
               </td>
               <td className={`${TD} font-mono text-[10px]`}>
                 {c?.mcp ? (

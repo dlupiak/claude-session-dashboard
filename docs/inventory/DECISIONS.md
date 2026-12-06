@@ -78,6 +78,16 @@ Each entry: decision / alternatives / why.
 21. **Mod reads files ≤ 4 MiB only** (`$.fs.read` limit). A larger `~/.claude.json` is treated as
     missing in the mod pane, so its local/user MCP servers don't show there. The web app has no limit.
 
+22. **Unconfigured MCP servers get a source label.** A listed/used MCP server found in no config file
+    is scope `user` with note "claude.ai connector" when its name is a UUID (8-4-4-4-12 hex);
+    otherwise, if the session's first non-empty transcript `entrypoint` is set and not `cli`, scope
+    `builtin` with note "provided by <entrypoint> (not in config files)"; otherwise `unknown`.
+    Alt: leave all as `unknown`; keep a hard-coded list of host server names. Why: the transcript
+    has no other origin signal, a name list goes stale, and UUID-named connectors match #5 (claude.ai
+    items are `user`). Caveats: a CLI `--mcp-config` server in a non-`cli` host session is also
+    labelled `builtin`; connector display names are not in transcripts, so connectors show by UUID.
+    The entrypoint is kept on `SessionAvailability`, so sessions without listing records stay `unknown`.
+
 ## Blocked
 - **Docker flow:** the repo has no Dockerfile or compose file on this branch or its base, so there
   is no Docker flow to smoke-test. Only the npx flow (`node bin/cli.mjs`, `npm pack --dry-run`) was checked.

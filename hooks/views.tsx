@@ -348,7 +348,7 @@ export function InventoryView(t: Table, controls: SessionControls, m: InventoryM
     // listed in the session but absent from today's config: scope not knowable from config
     ...m.rows
       .filter((r) => r.configured === null && r.listedInSession && isShown(r.kind))
-      .map((r) => `${name(r.name)}  ${r.kind.padEnd(5)}  [${r.scope}] not configured now  listed${LISTED.true}`),
+      .map((r) => `${name(r.name)}  ${r.kind.padEnd(5)}  [${r.scope}] not configured now  listed${LISTED.true}${r.sourceNote ? `  ${r.sourceNote}` : ''}`),
   ]
   const readAt = formatClock(Date.parse(m.inventory.resolvedAt)).slice(0, 5)
   return (

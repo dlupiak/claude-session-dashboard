@@ -91,6 +91,12 @@ describe('InventoryPanel', () => {
     expect(screen.getByText(/may differ from when this session ran/)).toBeTruthy()
   })
 
+  it('shows the source note of unconfigured MCP servers', () => {
+    const note: InventoryRow = { kind: 'mcp', name: 'host-tools', scope: 'builtin', configured: null, listedInSession: true, used: null, sourceNote: 'provided by some-host (not in config files)' }
+    renderPanel(data({ rows: [...ROWS, note] }))
+    expect(within(availableTable()).getByText('provided by some-host (not in config files)')).toBeTruthy()
+  })
+
   it('filters by kind', () => {
     renderPanel()
     fireEvent.click(screen.getByRole('button', { name: 'agent' }))

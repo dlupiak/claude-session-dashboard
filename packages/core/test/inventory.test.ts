@@ -551,3 +551,56 @@ describe('unusedAcrossSessions', () => {
     expect(names(unusedAcrossSessions([joinInventory(inv, undefined, [])]))).toEqual(['a', 'b', 'c'])
   })
 })
+
+describe('joinInventory: MCP servers not in config files', () => {
+  const CONNECTOR = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  const inv = { items: [{ kind: 'mcp' as const, name: 'mine', scope: 'user' as const, source: '/home/test/.claude.json', state: 'enabled' as const }], resolvedAt: 'now', warnings: [] }
+  const avail = (entrypoint?: string) => ({
+    skills: [], agents: [], builtInAgents: [], mcpServers: [CONNECTOR, 'host-tools', 'mine'], mcpTools: [], bundledSkills: [], firstRecordedAt: 't',
+    ...(entrypoint && { entrypoint }),
+  })
+  const row = (rows: ReturnType<typeof joinInventory>, name: string) => rows.find((r) => r.kind === 'mcp' && r.name === name)
+
+  it('labels a UUID-named server as a user-scope claude.ai connector', () => {
+    expect(row(joinInventory(inv, avail('cli'), []), CONNECTOR)).toMatchObject({ scope: 'user', sourceNote: 'claude.ai connector' })
+  })
+
+  it('labels other unconfigured servers as builtin when the session ran in a non-cli host', () => {
+    expect(row(joinInventory(inv, avail('claude-desktop'), []), 'host-tools')).toMatchObject({
+      scope: 'builtin',
+      sourceNote: 'provided by claude-desktop (not in config files)',
+    })
+  })
+
+  it('keeps them unknown for cli sessions or when the entrypoint is not recorded', () => {
+    for (const a of [avail('cli'), avail()]) {
+      const r = row(joinInventory(inv, a, []), 'host-tools')
+      expect(r?.scope).toBe('unknown')
+      expect(r?.sourceNote).toBeUndefined()
+    }
+  })
+
+  it('leaves configured servers alone', () => {
+    const r = row(joinInventory(inv, avail('claude-desktop'), []), 'mine')
+    expect(r).toMatchObject({ scope: 'user', configured: inv.items[0] })
+    expect(r?.sourceNote).toBeUndefined()
+  })
+
+  it('counts a listed-but-unused connector as unused but loaded', () => {
+    const unused = unusedAcrossSessions([joinInventory(inv, avail('claude-desktop'), [])]).map((r) => r.name)
+    expect(unused).toContain(CONNECTOR)
+    expect(unusedAcrossSessions([joinInventory(inv, undefined, [])]).map((r) => r.name)).not.toContain(CONNECTOR)
+  })
+})
+
+describe('availability: entrypoint', () => {
+  it('records the first non-empty entrypoint seen', () => {
+    const d = parse([
+      line({ type: 'user', timestamp: '2026-01-01T00:00:00Z', entrypoint: '', message: { content: 'hi' } }),
+      line({ type: 'user', timestamp: '2026-01-01T00:00:00Z', entrypoint: 'claude-desktop', message: { content: 'hi' } }),
+      ...availabilityLines,
+      line({ type: 'user', timestamp: '2026-01-01T00:00:09Z', entrypoint: 'cli', message: { content: 'hi' } }),
+    ])
+    expect(d.availability?.entrypoint).toBe('claude-desktop')
+  })
+})

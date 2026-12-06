@@ -280,6 +280,8 @@ export interface SessionAvailability {
   /** invoked_skills entries whose path starts with 'bundled:' */
   bundledSkills: string[]
   firstRecordedAt: string
+  /** First non-empty transcript `entrypoint` (`cli`, `claude-desktop`, ...); absent when none recorded. */
+  entrypoint?: string
 }
 
 /** Claude Code's own cost (`cost-state` records): last record per process, summed over processes. */

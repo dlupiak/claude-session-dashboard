@@ -73,6 +73,8 @@ export interface InventoryRow {
   /** null = the session recorded no availability. */
   listedInSession: boolean | null
   used: UsageEntry | null
+  /** Unconfigured MCP rows only: where the server came from ('claude.ai connector', 'provided by <host> ...'). Never a path. */
+  sourceNote?: string
 }
 
 /** Claude Code's own slash commands: typed-only usage of these is not a skill. */
@@ -522,6 +524,7 @@ export function createAvailabilityCollector(): AvailabilityCollector {
     bundledSkills: new Set<string>(),
   }
   let firstRecordedAt: string | null = null
+  let entrypoint: string | undefined
   const addTools = (names: string[]) => {
     for (const n of names) {
       const server = mcpServerSegment(n)
@@ -532,6 +535,7 @@ export function createAvailabilityCollector(): AvailabilityCollector {
   }
 
   function push(msg: RawJsonlMessage): void {
+    if (!entrypoint && typeof msg.entrypoint === 'string' && msg.entrypoint) entrypoint = msg.entrypoint
     const a = msg.type === 'attachment' ? msg.attachment : undefined
     const isShape = msg.type === 'api-request-shape'
     if (!isShape && !(a?.type && AVAILABILITY_TYPES.has(a.type))) return
@@ -567,6 +571,7 @@ export function createAvailabilityCollector(): AvailabilityCollector {
       mcpTools: sorted(sets.mcpTools),
       bundledSkills: sorted(sets.bundledSkills),
       firstRecordedAt,
+      ...(entrypoint && { entrypoint }),
     }
   }
 
@@ -676,6 +681,8 @@ function mergeUsage(a: UsageEntry, b: UsageEntry): UsageEntry {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 /** One row per (kind, name): today's config, session availability and session usage. */
 export function joinInventory(inv: Inventory | null, availability: SessionAvailability | undefined, usage: UsageEntry[]): InventoryRow[] {
   const items = inv?.items ?? []
@@ -719,11 +726,17 @@ export function joinInventory(inv: Inventory | null, availability: SessionAvaila
 
   const builtInAgents = new Set(availability?.builtInAgents)
   const bundled = new Set(availability?.bundledSkills)
+  const host = availability?.entrypoint && availability.entrypoint !== 'cli' ? availability.entrypoint : null
   for (const [key, r] of rows) {
     r.listedInSession = availability ? listedKeys.has(key) : null
     r.scope =
       r.configured?.scope ??
       ((r.kind === 'agent' && builtInAgents.has(r.name)) || (r.kind === 'skill' && bundled.has(r.name)) ? 'builtin' : 'unknown')
+    // Unconfigured MCP servers (DECISIONS #22): claude.ai connectors are named by UUID; others in a non-cli host came from the host.
+    if (r.kind === 'mcp' && !r.configured) {
+      if (UUID_RE.test(r.name)) Object.assign(r, { scope: 'user', sourceNote: 'claude.ai connector' })
+      else if (host) Object.assign(r, { scope: 'builtin', sourceNote: `provided by ${host} (not in config files)` })
+    }
   }
   return [...rows.values()]
 }
@@ -742,7 +755,9 @@ export function unusedAcrossSessions(sessions: InventoryRow[][]): InventoryRow[]
       if (r.used) used.add(key)
       const m = merged.get(key) ?? { ...r, used: null, listedInSession: null }
       m.configured ??= r.configured
-      m.scope = m.configured?.scope ?? (m.scope === 'unknown' ? r.scope : m.scope)
+      if (m.scope === 'unknown' && !m.configured) Object.assign(m, { scope: r.scope, sourceNote: r.sourceNote })
+      m.scope = m.configured?.scope ?? m.scope
+      if (m.configured) delete m.sourceNote
       if (r.listedInSession !== null) m.listedInSession = (m.listedInSession ?? false) || r.listedInSession
       merged.set(key, m)
     }
