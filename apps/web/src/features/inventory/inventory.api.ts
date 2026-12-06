@@ -4,7 +4,7 @@ import { resolveInventory } from '@core/inventory'
 import { getMergedPricing } from '@core/pricing'
 import { extractProjectName } from '@/lib/utils/claude-path'
 import { parseDetail } from '@/lib/parsers/session-parser'
-import { findSessionFile, SESSION_ID_PATTERN } from '@/features/session-detail/find-session-file'
+import { findSessionFile } from '@/features/session-detail/find-session-file'
 import { getSettings } from '@/features/settings/settings.api'
 import {
   buildGlobalInventory,
@@ -28,7 +28,8 @@ const GLOBAL_BATCH = 4
 const noNul = (s: string) => !s.includes('\0')
 
 export const sessionInventoryInput = z.object({
-  sessionId: z.string().regex(SESSION_ID_PATTERN),
+  // Same as SESSION_ID_PATTERN; importing it would pull node-only modules into the client bundle.
+  sessionId: z.string().regex(/^[A-Za-z0-9_-]+$/),
   projectPath: z.string().refine(noNul),
 })
 
