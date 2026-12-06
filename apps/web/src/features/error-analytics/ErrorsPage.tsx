@@ -164,7 +164,7 @@ function ErrorTable({
   resetKey: string
   onFiltersChange: (next: Filters) => void
 }) {
-  const { privacyMode, anonymizeProjectName } = usePrivacy()
+  const { privacyMode, anonymizeProjectName, anonymizeBranch } = usePrivacy()
   const [page, setPage] = useState(0)
   // Back to the first page when filters change (keyed on filters, not on rows: rows get a new identity every refetch).
   const filterKey = `${category ?? ''}\u0000${q}\u0000${resetKey}`
@@ -273,9 +273,17 @@ function ErrorTable({
                       search={{ project: r.projectPath }}
                       className="text-brand-400 hover:underline"
                     >
-                      {privacyMode ? anonymizeProjectName(r.projectName) : r.projectName}
+                      {privacyMode ? anonymizeProjectName(r.repoName) : r.repoName}
                       <span className="text-gray-500"> · {r.sessionId.slice(0, 8)}</span>
                     </Link>
+                    {r.worktree && (
+                      <span
+                        title="Git worktree"
+                        className="ml-2 inline-block max-w-40 truncate rounded bg-gray-800 px-1.5 py-0.5 align-middle font-mono text-[10px] text-gray-400"
+                      >
+                        worktree {anonymizeBranch(r.worktree)}
+                      </span>
+                    )}
                   </td>
                   <td className="whitespace-nowrap py-2 pr-3 font-mono text-gray-300">{r.toolName ?? 'API'}</td>
                   <td className="py-2 pr-3 text-gray-400">

@@ -15,6 +15,9 @@ export interface ErrorRecord {
   sessionId: string
   projectPath: string
   projectName: string
+  /** Parent repo for worktree sessions, else the project (DECISIONS #23) */
+  repoName: string
+  worktree: string | null
   toolName?: string
   /** At most 500 chars; ends with "…" when cut */
   message: string
@@ -27,7 +30,7 @@ export interface ErrorAnalyticsResult {
   errors: ErrorRecord[]
 }
 
-type SessionRef = Pick<SessionSummaryWithPath, 'sessionId' | 'projectPath' | 'projectName' | 'filePath' | 'startedAt'>
+type SessionRef = Pick<SessionSummaryWithPath, 'sessionId' | 'projectPath' | 'projectName' | 'repoName' | 'worktree' | 'filePath' | 'startedAt'>
 
 const MAX_MESSAGE = 500
 
@@ -43,6 +46,8 @@ function toErrorRecord(error: SessionError, session: SessionRef): ErrorRecord {
     sessionId: session.sessionId,
     projectPath: session.projectPath,
     projectName: session.projectName,
+    repoName: session.repoName,
+    worktree: session.worktree,
     toolName: error.toolName,
     message,
     category: error.type === 'api_error' ? 'API Error' : classifyError(raw),
