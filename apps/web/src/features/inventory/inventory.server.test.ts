@@ -3,6 +3,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Inventory, InventoryContext, InventoryItem, UsageEntry } from '@core/inventory'
+import { repoOf } from '@core/worktree'
 import type { SessionAvailability, SessionDetail } from '@/lib/parsers/types'
 import type { SessionSummaryWithPath } from '@/lib/scanner/session-scanner'
 import {
@@ -113,6 +114,13 @@ describe('buildSessionInventory', () => {
     expect((await buildSessionInventory(nodeInventoryIO, ctx, detail())).projectResolved).toBe(true)
   })
 
+  it('names the worktree and its repo when the session ran in one, and none otherwise', async () => {
+    const wt = await buildSessionInventory(nodeInventoryIO, ctx, detail({ cwd: '/home/u/app/.claude/worktrees/fix-x/apps/web' }))
+    expect(wt.worktree).toEqual({ name: 'fix-x', repoName: 'app' })
+    expect((await buildSessionInventory(nodeInventoryIO, ctx, detail({ cwd: '/home/u/app' }))).worktree).toBeNull()
+    expect((await buildSessionInventory(nodeInventoryIO, ctx, detail())).worktree).toBeNull()
+  })
+
   it('reports availability not recorded', async () => {
     const out = await buildSessionInventory(nodeInventoryIO, ctx, detail())
     expect(out.availabilityRecorded).toBe(false)
@@ -146,10 +154,14 @@ describe('buildProjectInventory', () => {
 
   it('builds a used/listed/none/unknown matrix and the unused list', () => {
     const out = buildProjectInventory(inv, [
-      { sessionId: 's2', startedAt: '2', availability: AVAIL, usage: [used('skill', 'lint')] },
-      { sessionId: 's1', startedAt: '1', usage: [used('skill', 'ghost')] },
+      { sessionId: 's2', projectPath: '/p', startedAt: '2', availability: AVAIL, usage: [used('skill', 'lint')] },
+      { sessionId: 's1', projectPath: '/p/wt', startedAt: '1', usage: [used('skill', 'ghost')] },
     ])
-    expect(out.sessions.map((s) => s.sessionId)).toEqual(['s2', 's1'])
+    // each session keeps its own transcript dir path for the session link (worktrees differ from the repo)
+    expect(out.sessions).toEqual([
+      { sessionId: 's2', projectPath: '/p', startedAt: '2' },
+      { sessionId: 's1', projectPath: '/p/wt', startedAt: '1' },
+    ])
     expect(out.matrix['skill:lint']).toEqual(['used', 'unknown'])
     expect(out.matrix['agent:reviewer']).toEqual(['listed', 'unknown'])
     expect(out.matrix['skill:idle']).toEqual(['none', 'unknown'])
@@ -173,8 +185,8 @@ describe('buildGlobalInventory', () => {
         projectName: 'p',
         inventory: projInv,
         sessions: [
-          { sessionId: 'a', startedAt: '1', usage: [used('skill', 'lint', 2), used('skill', 'deploy')] },
-          { sessionId: 'b', startedAt: '2', usage: [used('skill', 'lint')] },
+          { sessionId: 'a', projectPath: '/p', startedAt: '1', usage: [used('skill', 'lint', 2), used('skill', 'deploy')] },
+          { sessionId: 'b', projectPath: '/p', startedAt: '2', usage: [used('skill', 'lint')] },
         ],
       },
     ])
@@ -183,14 +195,38 @@ describe('buildGlobalInventory', () => {
   })
 })
 
+// repo fields as the parser derives them: from the cwd, else the project path
 const summary = (sessionId: string, projectPath: string, extra: Partial<SessionSummaryWithPath> = {}): SessionSummaryWithPath =>
-  ({ sessionId, projectPath, projectName: path.basename(projectPath), startedAt: '1', lastActiveAt: '1', filePath: `/x/${sessionId}.jsonl`, ...extra }) as SessionSummaryWithPath
+  ({
+    sessionId,
+    projectPath,
+    projectName: path.basename(projectPath),
+    ...(extra.cwd ? repoOf(extra.cwd) : { repoPath: projectPath, repoName: path.basename(projectPath), worktree: null }),
+    startedAt: '1',
+    lastActiveAt: '1',
+    filePath: `/x/${sessionId}.jsonl`,
+    ...extra,
+  }) as SessionSummaryWithPath
 
 describe('project lookup', () => {
   it('takes the config path only from a recorded cwd, never from the project path', () => {
     const projects = groupProjects([summary('a', '/p/one'), summary('b', '/p/two', { cwd: '/real/two' })])
     expect(findProject(projects, '/p/one').configPath).toBe('')
-    expect(findProject(projects, '/p/two').configPath).toBe('/real/two')
+    // a recorded cwd also names the project (its repo), replacing the lossy decoded dir path
+    expect(findProject(projects, '/real/two').configPath).toBe('/real/two')
+  })
+
+  it('groups worktree sessions under their repo and reads config from the repo, not the worktree', () => {
+    const projects = groupProjects([
+      summary('w', '/enc/app//claude/worktrees/fix', { cwd: '/real/app/.claude/worktrees/fix/apps/web' }),
+      summary('m', '/enc/app', { cwd: '/real/app' }),
+      summary('o', '/enc/other', { cwd: '/real/other' }),
+    ])
+    expect(projects.map((p) => [p.projectPath, p.projectName, p.sessions.map((s) => s.sessionId)])).toEqual([
+      ['/real/app', 'app', ['w', 'm']],
+      ['/real/other', 'other', ['o']],
+    ])
+    expect(findProject(projects, '/real/app').configPath).toBe('/real/app')
   })
 
   it('throws for a project that was not scanned', () => {

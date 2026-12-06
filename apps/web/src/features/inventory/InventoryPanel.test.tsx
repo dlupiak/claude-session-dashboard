@@ -63,6 +63,7 @@ function data(extra: Partial<SessionInventory> = {}): SessionInventory {
     projectPath: '/work/p',
     projectName: 'p',
     projectResolved: true,
+    worktree: null,
     ...extra,
   }
 }
@@ -159,5 +160,23 @@ describe('InventoryPanel', () => {
     expect(screen.queryByText(/does not record what was available/)).toBeNull()
     renderPanel(data({ availabilityRecorded: false }))
     expect(screen.getByText(/does not record what was available/)).toBeTruthy()
+  })
+
+  it('names the worktree and its repo, anonymized in privacy mode', () => {
+    const wt = data({ worktree: { name: 'fix-login', repoName: 'my-app' } })
+    const { unmount } = renderPanel(wt)
+    expect(screen.getByText(/^Worktree/).textContent).toBe('Worktree fix-login of my-app; configured now is read from the worktree checkout')
+    unmount()
+    const plain = renderPanel()
+    expect(screen.queryByText(/^Worktree/)).toBeNull()
+    plain.unmount()
+    localStorage.setItem('claude-dashboard:privacy-mode', 'true')
+    try {
+      const { container } = renderPanel(wt)
+      expect(container.textContent).not.toMatch(/fix-login|my-app/)
+      expect(container.textContent).toMatch(/Worktree branch-\d+ of project-\d+/)
+    } finally {
+      localStorage.removeItem('claude-dashboard:privacy-mode')
+    }
   })
 })

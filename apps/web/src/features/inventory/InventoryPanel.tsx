@@ -100,7 +100,7 @@ function AvailableSection({ title, note, rows, anonymize }: { title: string; not
 }
 
 export function InventoryPanel({ data }: { data: SessionInventory }) {
-  const { privacyMode, anonymizeProjectName } = usePrivacy()
+  const { privacyMode, anonymizeProjectName, anonymizeBranch } = usePrivacy()
   const [filter, setFilter] = useState<InventoryFilter>({ kind: 'all', hiddenScopes: [] })
   const scopes = [...new Set(data.rows.map((r) => r.scope))]
   const visible = data.rows.filter((r) => matchesFilter(r, filter))
@@ -117,6 +117,11 @@ export function InventoryPanel({ data }: { data: SessionInventory }) {
           <span className="text-gray-300">Configured now:</span> read {formatDateTime(data.resolvedAt)}; may differ from when
           this session ran
         </p>
+        {data.worktree && (
+          <p className="mt-0.5 text-xs text-gray-400">
+            {`Worktree ${anonymizeBranch(data.worktree.name)} of ${anonymizeProjectName(data.worktree.repoName)}; configured now is read from the worktree checkout`}
+          </p>
+        )}
         {!data.projectResolved && (
           <p className="mt-2 text-xs text-amber-400">Project directory not recorded in transcript; showing user/global config only</p>
         )}

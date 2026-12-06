@@ -15,6 +15,7 @@ import {
   type UsageEntry,
 } from '@core/inventory'
 import type { ModelPricing } from '@core/pricing'
+import { repoOf } from '@core/worktree'
 import type { SessionAvailability, SessionDetail } from '@/lib/parsers/types'
 import { getClaudeDir } from '@/lib/utils/claude-path'
 import { parseDetail } from '@/lib/parsers/session-parser'
@@ -51,6 +52,8 @@ export function inventoryContext(projectPath: string): InventoryContext {
 
 export interface SessionUsage {
   sessionId: string
+  /** The session's own (decoded transcript dir) project path, used to open it */
+  projectPath: string
   startedAt: string
   availability?: SessionAvailability
   usage: UsageEntry[]
@@ -66,11 +69,13 @@ export interface SessionInventory {
   projectName: string
   /** False when the transcript recorded no cwd: only user/global config was read. */
   projectResolved: boolean
+  /** Set when the session ran in a git worktree (`<repo>/.claude/worktrees/<name>`) */
+  worktree: { name: string; repoName: string } | null
 }
 
 export interface ProjectInventory {
   rows: InventoryRow[]
-  sessions: { sessionId: string; startedAt: string }[]
+  sessions: { sessionId: string; projectPath: string; startedAt: string }[]
   /** rowKey → one cell per session (same order as `sessions`). */
   matrix: Record<string, MatrixCell[]>
   unused: InventoryRow[]
@@ -96,6 +101,7 @@ export async function buildSessionInventory(
   pricing?: Record<string, ModelPricing>,
 ): Promise<SessionInventory> {
   const inv = await resolveInventory(io, ctx)
+  const repo = detail.cwd ? repoOf(detail.cwd) : null
   return {
     rows: joinInventory(inv, detail.availability, extractUsage(detail, pricing)),
     resolvedAt: inv.resolvedAt,
@@ -104,6 +110,7 @@ export async function buildSessionInventory(
     projectPath: ctx.projectPath,
     projectName: detail.projectName,
     projectResolved: ctx.projectPath !== '',
+    worktree: repo?.worktree ? { name: repo.worktree, repoName: repo.repoName } : null,
   }
 }
 
@@ -126,7 +133,7 @@ export function buildProjectInventory(inv: Inventory, sessions: SessionUsage[]):
   }
   return {
     rows: [...rows.values()],
-    sessions: sessions.map(({ sessionId, startedAt }) => ({ sessionId, startedAt })),
+    sessions: sessions.map(({ sessionId, projectPath, startedAt }) => ({ sessionId, projectPath, startedAt })),
     matrix,
     unused: unusedAcrossSessions(perSession),
     resolvedAt: inv.resolvedAt,
@@ -173,6 +180,7 @@ export async function loadSessionUsage(s: SessionSummaryWithPath): Promise<Sessi
   if (!detail) return null
   const data: SessionUsage = {
     sessionId: s.sessionId,
+    projectPath: s.projectPath,
     startedAt: s.startedAt,
     availability: detail.availability,
     usage: extractUsage(detail),
@@ -194,10 +202,13 @@ export async function loadSessionUsages(summaries: SessionSummaryWithPath[]): Pr
   return out
 }
 
+/** A repo with its sessions; git worktree sessions are grouped under their parent repo. */
 export interface ProjectSessions {
+  /** Repo path (SessionSummary.repoPath) */
   projectPath: string
+  /** Repo name (SessionSummary.repoName) */
   projectName: string
-  /** Recorded session cwd; '' when no session recorded one (then only user/global config is read). */
+  /** Repo path derived from a recorded session cwd (the main checkout for worktrees); '' when no session recorded one (then only user/global config is read). */
   configPath: string
   lastActiveAt: string
   sessions: SessionSummaryWithPath[]
@@ -218,16 +229,16 @@ export function findProject(projects: ProjectSessions[], projectPath: string): P
 export function groupProjects(summaries: SessionSummaryWithPath[]): ProjectSessions[] {
   const byProject = new Map<string, ProjectSessions>()
   for (const s of summaries) {
-    const p = byProject.get(s.projectPath) ?? {
-      projectPath: s.projectPath,
-      projectName: s.projectName,
+    const p = byProject.get(s.repoPath) ?? {
+      projectPath: s.repoPath,
+      projectName: s.repoName,
       configPath: '',
       lastActiveAt: s.lastActiveAt,
       sessions: [],
     }
     p.sessions.push(s)
-    if (!p.configPath && s.cwd) p.configPath = s.cwd
-    byProject.set(s.projectPath, p)
+    if (!p.configPath && s.cwd) p.configPath = s.repoPath
+    byProject.set(s.repoPath, p)
   }
   return [...byProject.values()]
 }

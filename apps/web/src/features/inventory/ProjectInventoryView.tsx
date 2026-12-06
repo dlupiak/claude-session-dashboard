@@ -80,7 +80,7 @@ export function ProjectInventoryView({
                   <Link
                     to="/sessions/$sessionId"
                     params={{ sessionId: s.sessionId }}
-                    search={{ project: projectPath, tab: 'inventory' }}
+                    search={{ project: s.projectPath, tab: 'inventory' }}
                     title={`${formatDateTime(s.startedAt)} · ${s.sessionId.slice(0, 8)}`}
                     className="hover:text-brand-400"
                   >
