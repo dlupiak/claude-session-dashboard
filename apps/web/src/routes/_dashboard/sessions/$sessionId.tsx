@@ -17,11 +17,18 @@ import { sessionToJSON, downloadFile } from '@/lib/utils/export-utils'
 import { ExportDropdown } from '@/components/ExportDropdown'
 import { SessionIdDisplay } from '@/features/session-detail/SessionIdDisplay'
 import { usePrivacy } from '@/features/privacy/PrivacyContext'
+import { SessionInventoryTab } from '@/features/inventory/SessionInventoryTab'
 import { z } from 'zod'
 
 const searchSchema = z.object({
   project: z.string().optional(),
+  tab: z.enum(['overview', 'inventory']).optional().catch(undefined),
 })
+
+const TABS = [
+  { id: undefined, label: 'Overview' },
+  { id: 'inventory', label: 'Inventory' },
+] as const
 
 export const Route = createFileRoute('/_dashboard/sessions/$sessionId')({
   validateSearch: searchSchema,
@@ -30,7 +37,7 @@ export const Route = createFileRoute('/_dashboard/sessions/$sessionId')({
 
 function SessionDetailPage() {
   const { sessionId } = Route.useParams()
-  const { project = '' } = Route.useSearch()
+  const { project = '', tab } = Route.useSearch()
 
   const { privacyMode, anonymizeProjectName, anonymizeBranch } = usePrivacy()
   const isActive = useIsSessionActive(sessionId)
@@ -142,6 +149,31 @@ function SessionDetailPage() {
         </div>
       </div>
 
+      {/* Tabs */}
+      <div className="mt-4 flex gap-4 border-b border-gray-800">
+        {TABS.map((t) => {
+          const active = (t.id === 'inventory') === (tab === 'inventory')
+          return (
+            <Link
+              key={t.label}
+              from={Route.fullPath}
+              search={(prev) => ({ ...prev, tab: t.id })}
+              className={`-mb-px border-b-2 px-1 pb-2 text-sm ${
+                active ? 'border-brand-500 text-gray-100' : 'border-transparent text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              {t.label}
+            </Link>
+          )
+        })}
+      </div>
+
+      {tab === 'inventory' ? (
+        <div className="mt-6">
+          <SessionInventoryTab sessionId={sessionId} projectPath={project} />
+        </div>
+      ) : (
+      <>
       {/* Stats grid */}
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
         <ContextWindowPanel
@@ -203,7 +235,8 @@ function SessionDetailPage() {
           <SkillInvocationsPanel agents={detail.agents} skills={detail.skills} />
         </div>
       )}
-
+      </>
+      )}
     </div>
   )
 }

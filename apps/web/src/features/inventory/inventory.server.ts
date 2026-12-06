@@ -1,0 +1,213 @@
+import * as fs from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
+import * as path from 'node:path'
+import {
+  extractUsage,
+  joinInventory,
+  managedDirFor,
+  resolveInventory,
+  unusedAcrossSessions,
+  type Inventory,
+  type InventoryContext,
+  type InventoryIO,
+  type InventoryItem,
+  type InventoryRow,
+  type UsageEntry,
+} from '@core/inventory'
+import type { ModelPricing } from '@core/pricing'
+import type { SessionAvailability, SessionDetail } from '@/lib/parsers/types'
+import { getClaudeDir } from '@/lib/utils/claude-path'
+import { parseDetail } from '@/lib/parsers/session-parser'
+import { scanAllSessionsWithPaths, type SessionSummaryWithPath } from '@/lib/scanner/session-scanner'
+import { rowKey, type MatrixCell } from './inventory.types'
+
+// --- Node IO ---
+
+async function isDirEntry(dir: string, e: Dirent): Promise<boolean> {
+  if (e.isDirectory()) return true
+  if (!e.isSymbolicLink()) return false
+  return fs.stat(path.join(dir, e.name)).then((s) => s.isDirectory(), () => false)
+}
+
+export const nodeInventoryIO: InventoryIO = {
+  readText: (p) => fs.readFile(p, 'utf-8').catch(() => null),
+  async listDir(dir) {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((): Dirent[] => [])
+    return Promise.all(entries.map(async (e) => ({ name: e.name, isDir: await isDirEntry(dir, e) })))
+  },
+}
+
+/** Context for the live config; home is the parent of the claude dir (honours CLAUDE_HOME). */
+export function inventoryContext(projectPath: string): InventoryContext {
+  return {
+    projectPath,
+    home: path.dirname(getClaudeDir()),
+    managedDir: managedDirFor(process.platform),
+    now: new Date().toISOString(),
+  }
+}
+
+// --- Assembly (pure apart from io) ---
+
+export interface SessionUsage {
+  sessionId: string
+  startedAt: string
+  availability?: SessionAvailability
+  usage: UsageEntry[]
+}
+
+export interface SessionInventory {
+  rows: InventoryRow[]
+  resolvedAt: string
+  warnings: string[]
+  availabilityRecorded: boolean
+  projectPath: string
+}
+
+export interface ProjectInventory {
+  rows: InventoryRow[]
+  sessions: { sessionId: string; startedAt: string }[]
+  /** rowKey → one cell per session (same order as `sessions`). */
+  matrix: Record<string, MatrixCell[]>
+  unused: InventoryRow[]
+  resolvedAt: string
+  warnings: string[]
+}
+
+export interface ProjectUsage {
+  projectPath: string
+  projectName: string
+  inventory: Inventory
+  sessions: SessionUsage[]
+}
+
+export interface GlobalItem extends InventoryItem {
+  usedInProjects: { projectPath: string; projectName: string; count: number }[]
+}
+
+export async function buildSessionInventory(
+  io: InventoryIO,
+  ctx: InventoryContext,
+  detail: SessionDetail,
+  pricing?: Record<string, ModelPricing>,
+): Promise<SessionInventory> {
+  const inv = await resolveInventory(io, ctx)
+  return {
+    rows: joinInventory(inv, detail.availability, extractUsage(detail, pricing)),
+    resolvedAt: inv.resolvedAt,
+    warnings: inv.warnings,
+    availabilityRecorded: detail.availability !== undefined,
+    projectPath: ctx.projectPath,
+  }
+}
+
+export function buildProjectInventory(inv: Inventory, sessions: SessionUsage[]): ProjectInventory {
+  const configRows = joinInventory(inv, undefined, [])
+  const perSession = sessions.map((s) => joinInventory(inv, s.availability, s.usage))
+  const rows = new Map<string, InventoryRow>()
+  for (const r of [...configRows, ...perSession.flat()]) {
+    if (!rows.has(rowKey(r))) rows.set(rowKey(r), { ...r, used: null, listedInSession: null })
+  }
+  const byKey = perSession.map((sr) => new Map(sr.map((r) => [rowKey(r), r])))
+  const matrix: Record<string, MatrixCell[]> = {}
+  for (const key of rows.keys()) {
+    matrix[key] = byKey.map((m, i): MatrixCell => {
+      const r = m.get(key)
+      if (r?.used) return 'used'
+      if (!sessions[i].availability) return 'unknown'
+      return r?.listedInSession ? 'listed' : 'none'
+    })
+  }
+  return {
+    rows: [...rows.values()],
+    sessions: sessions.map(({ sessionId, startedAt }) => ({ sessionId, startedAt })),
+    matrix,
+    unused: unusedAcrossSessions([configRows, ...perSession]),
+    resolvedAt: inv.resolvedAt,
+    warnings: inv.warnings,
+  }
+}
+
+/** Global items, each with the projects whose sessions used that same configured item (kind, name, source). */
+export function buildGlobalInventory(global: Inventory, projects: ProjectUsage[]): GlobalItem[] {
+  const itemKey = (i: InventoryItem) => `${i.kind}\0${i.name}\0${i.source}`
+  const perProject = projects.map((p) => {
+    const counts = new Map<string, number>()
+    for (const s of p.sessions) {
+      for (const r of joinInventory(p.inventory, s.availability, s.usage)) {
+        if (!r.used || !r.configured) continue
+        const k = itemKey(r.configured)
+        counts.set(k, (counts.get(k) ?? 0) + r.used.count)
+      }
+    }
+    return { p, counts }
+  })
+  return global.items.map((it) => ({
+    ...it,
+    usedInProjects: perProject.flatMap(({ p, counts }) => {
+      const count = counts.get(itemKey(it))
+      return count ? [{ projectPath: p.projectPath, projectName: p.projectName, count }] : []
+    }),
+  }))
+}
+
+// --- Session loading (cached) ---
+
+// ponytail: keyed on the main JSONL mtime only; subagent files written later won't invalidate.
+const usageCache = new Map<string, { mtimeMs: number; data: SessionUsage }>()
+
+export async function loadSessionUsage(s: SessionSummaryWithPath): Promise<SessionUsage | null> {
+  const stat = await fs.stat(s.filePath).catch(() => null)
+  if (!stat) return null
+  const hit = usageCache.get(s.filePath)
+  if (hit && hit.mtimeMs === stat.mtimeMs) return hit.data
+  const detail = await parseDetail(s.filePath, s.sessionId, s.projectPath, s.projectName).catch(() => null)
+  if (!detail) return null
+  const data: SessionUsage = {
+    sessionId: s.sessionId,
+    startedAt: s.startedAt,
+    availability: detail.availability,
+    usage: extractUsage(detail),
+  }
+  usageCache.set(s.filePath, { mtimeMs: stat.mtimeMs, data })
+  return data
+}
+
+const BATCH_SIZE = 10
+
+export async function loadSessionUsages(summaries: SessionSummaryWithPath[]): Promise<SessionUsage[]> {
+  const out: SessionUsage[] = []
+  for (let i = 0; i < summaries.length; i += BATCH_SIZE) {
+    const batch = await Promise.all(summaries.slice(i, i + BATCH_SIZE).map(loadSessionUsage))
+    for (const u of batch) if (u) out.push(u)
+  }
+  return out
+}
+
+export interface ProjectSessions {
+  projectPath: string
+  projectName: string
+  /** Real working directory (session cwd) when known, else the decoded project path. */
+  configPath: string
+  lastActiveAt: string
+  sessions: SessionSummaryWithPath[]
+}
+
+/** All projects with sessions, newest activity first; sessions newest first. */
+export async function listProjectSessions(): Promise<ProjectSessions[]> {
+  const byProject = new Map<string, ProjectSessions>()
+  for (const s of await scanAllSessionsWithPaths()) {
+    const p = byProject.get(s.projectPath) ?? {
+      projectPath: s.projectPath,
+      projectName: s.projectName,
+      configPath: '',
+      lastActiveAt: s.lastActiveAt,
+      sessions: [],
+    }
+    p.sessions.push(s)
+    if (!p.configPath && s.cwd) p.configPath = s.cwd
+    byProject.set(s.projectPath, p)
+  }
+  for (const p of byProject.values()) p.configPath ||= p.projectPath
+  return [...byProject.values()]
+}
