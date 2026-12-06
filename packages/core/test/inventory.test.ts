@@ -1,4 +1,5 @@
 import {
+  BUILTIN_COMMANDS,
   extractUsage,
   joinInventory,
   managedDirFor,
@@ -353,7 +354,8 @@ describe('availability from transcripts', () => {
       skills: ['deploy', 'lint', 'toolkit:ship'],
       agents: ['Explore', 'general-purpose', 'reviewer', 'toolkit:strict'],
       builtInAgents: ['Explore', 'general-purpose', 'toolkit:strict'],
-      mcpServers: ['authme', 'broken', 'docs', 'github-mcp', 'plugin_my_plugin_db_tools', 'slow'],
+      mcpServers: ['docs', 'github-mcp', 'plugin_my_plugin_db_tools'],
+      mcpServersNotConnected: ['authme', 'broken', 'slow'],
       mcpTools: ['mcp__github-mcp__create_issue', 'mcp__plugin_my_plugin_db_tools__query'],
       bundledSkills: ['doctor'],
       firstRecordedAt: '2026-01-01T00:00:00Z',
@@ -426,7 +428,8 @@ describe('extractUsage', () => {
     expect(get('skill', 'clear')).toMatchObject({ count: 1, typed: 1 })
 
     expect(get('agent', 'reviewer')).toMatchObject({ count: 2, tokens: 800, firstUse: '2026-01-01T00:04:00Z', lastUse: '2026-01-01T00:07:00Z' })
-    expect(get('agent', 'reviewer')!.costUsd).toBeCloseTo(1110 / 1e6)
+    // one reviewer invocation has no agentId: its requests can't be found, so cost is not attributable
+    expect(get('agent', 'reviewer')!.costUsd).toBeNull()
 
     expect(get('mcp', 'github-mcp')).toMatchObject({
       count: 4,
@@ -464,9 +467,87 @@ describe('joinInventory', () => {
 
     const unused = unusedAcrossSessions([rows, rows])
     const names = unused.map((r) => `${r.kind}:${r.name}`)
-    expect(names).toContain('skill:unused')
+    expect(names).not.toContain('skill:unused') // configured now but not listed in a session that records availability
     expect(names).toContain('agent:Explore')
     expect(names).not.toContain('skill:lint')
     expect(names).not.toContain('mcp:github-mcp')
+  })
+})
+
+// --- Review fixes ---
+
+describe('MCP endpoint redaction', () => {
+  const resolveOne = async (cfg: unknown) => {
+    const inv = await resolveInventory(memoryIO({ [`${HOME}/.claude.json`]: json({ mcpServers: { s: cfg } }) }), { ...ctx, projectPath: '' })
+    return { item: find(inv.items, 'mcp', 's'), out: JSON.stringify(inv) }
+  }
+
+  it('takes the host after the last @ of the authority', async () => {
+    const { item, out } = await resolveOne({ type: 'http', url: 'https://user:p@ss@host.example/x?k=v' })
+    expect(item.mcp?.endpoint).toBe('host.example')
+    for (const s of ['p@ss', 'ss@', 'user:', 'k=v']) expect(out).not.toContain(s)
+    expect(JSON.stringify(item.mcp)).not.toContain('user') // 'user' alone also appears as the scope value
+  })
+
+  it('uses the basename of the first token of a stdio command', async () => {
+    const { item, out } = await resolveOne({ command: 'npx --token=abc' })
+    expect(item.mcp?.endpoint).toBe('npx')
+    expect(out).not.toContain('abc')
+    expect((await resolveOne({ command: '/opt/bin/srv --key=xyz' })).item.mcp?.endpoint).toBe('srv')
+  })
+})
+
+describe('extractUsage: agent cost', () => {
+  it('keeps cost when every invocation has an agentId', () => {
+    const d = usageDetail()
+    d.agents = d.agents.filter((a) => a.agentId)
+    expect(extractUsage(d, pricing).find((u) => u.kind === 'agent')!.costUsd).toBeCloseTo(1110 / 1e6)
+  })
+})
+
+describe('joinInventory: MCP tool mapping', () => {
+  it('maps each tool to its server by longest prefix, incl. names containing __', async () => {
+    const inv = await resolveInventory(
+      memoryIO({ [`${HOME}/.claude.json`]: json({ mcpServers: { my: { command: 'a' }, 'my__srv': { command: 'b' } } }) }),
+      { ...ctx, projectPath: '' },
+    )
+    const d = usageDetail()
+    const turn = (toolName: string, timestamp: string) => ({ uuid: toolName, type: 'assistant' as const, timestamp, toolCalls: [{ toolName, toolUseId: toolName }] })
+    d.turns = [
+      turn('mcp__my__x', '2026-01-01T00:01:00Z'),
+      turn('mcp__my__srv__a', '2026-01-01T00:02:00Z'),
+      turn('mcp__my__srv__b', '2026-01-01T00:03:00Z'),
+      turn('mcp__my__srv__b', '2026-01-01T00:04:00Z'),
+    ]
+    d.agents = []
+    const rows = joinInventory(inv, undefined, extractUsage(d))
+    const row = (name: string) => rows.find((r) => r.kind === 'mcp' && r.name === name)
+    expect(row('my')?.used).toMatchObject({ count: 1, tools: { mcp__my__x: 1 } })
+    expect(row('my__srv')?.used).toMatchObject({ count: 3, tools: { mcp__my__srv__a: 1, mcp__my__srv__b: 2 } })
+  })
+})
+
+describe('joinInventory: typed commands', () => {
+  it('drops only known built-in commands; keeps other typed-only names as unknown', () => {
+    expect(BUILTIN_COMMANDS).toContain('clear')
+    const typed = (name: string) => ({ kind: 'skill' as const, name, count: 1, firstUse: null, lastUse: null, tokens: null, costUsd: null, typed: 1 })
+    const rows = joinInventory(null, undefined, [typed('clear'), typed('my-macro')])
+    expect(rows.find((r) => r.name === 'clear')).toBeUndefined()
+    expect(rows.find((r) => r.name === 'my-macro')).toMatchObject({ scope: 'unknown', used: { count: 1 } })
+  })
+})
+
+describe('unusedAcrossSessions', () => {
+  const item = (name: string, scope: InventoryItem['scope'] = 'user'): InventoryItem => ({ kind: 'skill', name, scope, source: name, state: 'enabled' })
+  const inv = { items: [item('a'), item('b'), item('c'), { ...item('bi', 'builtin'), kind: 'agent' as const }], resolvedAt: 'now', warnings: [] }
+  const avail = (skills: string[]) => ({ skills, agents: [], builtInAgents: [], mcpServers: [], mcpTools: [], bundledSkills: [], firstRecordedAt: 't' })
+  const names = (rows: ReturnType<typeof unusedAcrossSessions>) => rows.map((r) => r.name).sort()
+
+  it('with availability recorded, counts only items listed in a session', () => {
+    expect(names(unusedAcrossSessions([joinInventory(inv, avail(['a']), []), joinInventory(inv, undefined, [])]))).toEqual(['a'])
+  })
+
+  it('without availability, counts configured-enabled items but never built-ins', () => {
+    expect(names(unusedAcrossSessions([joinInventory(inv, undefined, [])]))).toEqual(['a', 'b', 'c'])
   })
 })

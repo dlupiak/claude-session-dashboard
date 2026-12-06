@@ -75,6 +75,9 @@ export interface InventoryRow {
   used: UsageEntry | null
 }
 
+/** Claude Code's own slash commands: typed-only usage of these is not a skill. */
+export const BUILTIN_COMMANDS = ['clear', 'compact', 'model', 'help', 'config', 'cost', 'usage', 'status', 'resume', 'init', 'login', 'logout', 'mcp', 'memory', 'permissions', 'agents', 'plugin', 'doctor', 'exit', 'review', 'context', 'export', 'hooks', 'ide', 'add-dir', 'bug', 'vim', 'theme', 'fast', 'effort', 'rewind', 'statusline', 'terminal-setup', 'upgrade', 'release-notes', 'privacy-settings', 'output-style', 'todos', 'security-review', 'pr-comments', 'install-github-app']
+
 const BUILTIN_AGENTS = ['general-purpose', 'Explore', 'Plan', 'claude', 'statusline-setup', 'claude-code-guide', 'web-fetch']
 const MAX_DEPTH = 4
 const KIND_ORDER: Record<InventoryKind, number> = { skill: 0, agent: 1, mcp: 2 }
@@ -381,10 +384,12 @@ const DEFAULT_PORTS: Record<string, string> = { http: '80', https: '443', ws: '8
 
 /** scheme, host (lowercased, default port dropped) and the rest (path/query) of a URL; userinfo discarded. */
 function splitUrl(url: string): { scheme: string; host: string; rest: string } | null {
-  const m = /^([a-z][a-z0-9+.-]*):\/\/(?:[^@/?#]*@)?([^/?#]*)(.*)$/i.exec(url.trim())
+  const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i.exec(url.trim())
   if (!m) return null
   const scheme = m[1]!.toLowerCase()
-  const hp = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(m[2]!.toLowerCase())
+  const authority = m[2]!
+  // userinfo may itself contain '@' (unencoded passwords): the host follows the last one
+  const hp = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(authority.slice(authority.lastIndexOf('@') + 1).toLowerCase())
   if (!hp) return null
   const port = hp[2] && hp[2] !== DEFAULT_PORTS[scheme] ? `:${hp[2]}` : ''
   return { scheme, host: `${hp[1]}${port}`, rest: m[3]! }
@@ -399,7 +404,8 @@ function mcpCandidate(name: string, raw: unknown, scope: InventoryScope, source:
   const transport: McpTransport = type
     ? (TRANSPORTS.find((t) => t === type) ?? 'unknown')
     : command ? 'stdio' : url ? 'http' : 'unknown'
-  const endpoint = url ? url.host : command ? (command.split(/[\\/]/).pop() ?? '') : ''
+  // first token only: a command string may carry inline args (tokens)
+  const endpoint = url ? url.host : command ? (command.trim().split(/\s+/)[0]!.split(/[\\/]/).pop() ?? '') : ''
   const args = Array.isArray(cfg.args) ? cfg.args.map(String).join(' ') : ''
   const key = url ? `${url.scheme}://${url.host}${url.rest.replace(/\/+$/, '')}` : command ? `${command} ${args}` : undefined
   const toolPrefix = plugin ? `mcp__plugin_${sanitize(plugin.name)}_${sanitize(name)}__` : `mcp__${sanitize(name)}__`
@@ -511,6 +517,7 @@ export function createAvailabilityCollector(): AvailabilityCollector {
     agents: new Set<string>(),
     builtInAgents: new Set<string>(),
     mcpServers: new Set<string>(),
+    mcpServersNotConnected: new Set<string>(),
     mcpTools: new Set<string>(),
     bundledSkills: new Set<string>(),
   }
@@ -538,7 +545,7 @@ export function createAvailabilityCollector(): AvailabilityCollector {
       addAll(sets.builtInAgents, a.builtInTypes, a.builtInPluginTypes)
     } else if (a.type === 'deferred_tools_delta') {
       addTools(strings(a.addedNames))
-      addAll(sets.mcpServers, a.pendingMcpServers, a.needsAuthMcpServers, a.failedMcpServers)
+      addAll(sets.mcpServersNotConnected, a.pendingMcpServers, a.needsAuthMcpServers, a.failedMcpServers)
     } else if (a.type === 'mcp_instructions_delta') addAll(sets.mcpServers, a.addedNames)
     else if (Array.isArray(a.skills)) {
       for (const s of a.skills) {
@@ -556,6 +563,7 @@ export function createAvailabilityCollector(): AvailabilityCollector {
       agents: sorted(sets.agents),
       builtInAgents: sorted(sets.builtInAgents),
       mcpServers: sorted(sets.mcpServers),
+      ...(sets.mcpServersNotConnected.size > 0 && { mcpServersNotConnected: sorted(sets.mcpServersNotConnected) }),
       mcpTools: sorted(sets.mcpTools),
       bundledSkills: sorted(sets.bundledSkills),
       firstRecordedAt,
@@ -604,10 +612,13 @@ export function extractUsage(detail: SessionDetail, pricingTable?: Record<string
   }
   for (const t of detail.turns) for (const c of t.toolCalls) mcpTool(c.toolName, t.timestamp)
   const agentIds = new Map<string, Set<string>>()
+  /** Types with an invocation lacking agentId: their requests can't all be found, so no cost. */
+  const agentIdMissing = new Set<string>()
   const agentTokens = new Map<string, number>()
   for (const a of detail.agents) {
     touch('agent', a.subagentType, a.timestamp)
     if (a.agentId) agentIds.set(a.subagentType, (agentIds.get(a.subagentType) ?? new Set()).add(a.agentId))
+    else agentIdMissing.add(a.subagentType)
     if (a.totalTokens !== undefined) agentTokens.set(a.subagentType, (agentTokens.get(a.subagentType) ?? 0) + a.totalTokens)
     for (const [tool, n] of Object.entries(a.toolCalls ?? {})) mcpTool(tool, null, n)
   }
@@ -620,13 +631,50 @@ export function extractUsage(detail: SessionDetail, pricingTable?: Record<string
       const ids = agentIds.get(e.name)
       const reqs = ids ? detail.requests.filter((r) => r.agentId !== undefined && ids.has(r.agentId)) : []
       e.tokens = agentTokens.get(e.name) ?? null
-      e.costUsd = pricingTable && reqs.length > 0 ? calculateRequestsCost(reqs, pricingTable).totalUSD : null
+      e.costUsd = pricingTable && reqs.length > 0 && !agentIdMissing.has(e.name) ? calculateRequestsCost(reqs, pricingTable).totalUSD : null
     }
   }
   return [...entries.values()]
 }
 
 // --- Join ---
+
+/** MCP usage regrouped per configured server: each tool resolved via mcpServerOfTool (longest toolPrefix). */
+function splitMcpUsage(u: UsageEntry, mcpItems: InventoryItem[]): UsageEntry[] {
+  const groups = new Map<string, Record<string, number>>()
+  for (const [tool, n] of Object.entries(u.tools ?? {})) {
+    const server = mcpServerOfTool(tool, mcpItems) ?? u.name
+    groups.set(server, { ...groups.get(server), [tool]: n })
+  }
+  if (groups.size === 0) return [{ ...u, name: mcpServerOfTool(`mcp__${u.name}__`, mcpItems) ?? u.name }]
+  if (groups.size === 1) return [{ ...u, name: [...groups.keys()][0]! }]
+  // Split: per-tool counts are exact; times are the segment's; tokens can't be split (not attributable).
+  return [...groups].map(([name, tools]) => ({
+    ...u,
+    name,
+    tools,
+    count: Object.values(tools).reduce((a, b) => a + b, 0),
+    tokens: null,
+    costUsd: null,
+  }))
+}
+
+function mergeUsage(a: UsageEntry, b: UsageEntry): UsageEntry {
+  const min = (x: string | null, y: string | null) => (x && y ? (x < y ? x : y) : (x ?? y))
+  const max = (x: string | null, y: string | null) => (x && y ? (x > y ? x : y) : (x ?? y))
+  const tools = { ...a.tools }
+  for (const [t, n] of Object.entries(b.tools ?? {})) tools[t] = (tools[t] ?? 0) + n
+  return {
+    ...a,
+    count: a.count + b.count,
+    firstUse: min(a.firstUse, b.firstUse),
+    lastUse: max(a.lastUse, b.lastUse),
+    tokens: a.tokens !== null && b.tokens !== null ? a.tokens + b.tokens : null,
+    costUsd: a.costUsd !== null && b.costUsd !== null ? a.costUsd + b.costUsd : null,
+    tools,
+    ...((a.typed ?? b.typed) !== undefined && { typed: (a.typed ?? 0) + (b.typed ?? 0) }),
+  }
+}
 
 /** One row per (kind, name): today's config, session availability and session usage. */
 export function joinInventory(inv: Inventory | null, availability: SessionAvailability | undefined, usage: UsageEntry[]): InventoryRow[] {
@@ -660,14 +708,13 @@ export function joinInventory(inv: Inventory | null, availability: SessionAvaila
       listedKeys.add(`${kind}\0${name}`)
     }
   }
-  for (const u of usage) {
-    const name = u.kind === 'mcp' ? mcpServerOfTool(Object.keys(u.tools ?? {})[0] ?? `mcp__${u.name}__`, mcpItems) ?? u.name : u.name
-    const r = row(u.kind, name)
-    if (!r.configured && !listedKeys.has(`${u.kind}\0${name}`) && u.typed === u.count) {
-      rows.delete(`${u.kind}\0${name}`) // built-in command such as /clear
+  for (const u of usage.flatMap((u) => (u.kind === 'mcp' ? splitMcpUsage(u, mcpItems) : [u]))) {
+    const r = row(u.kind, u.name)
+    if (!r.configured && !listedKeys.has(`${u.kind}\0${u.name}`) && u.typed === u.count && BUILTIN_COMMANDS.includes(u.name)) {
+      rows.delete(`${u.kind}\0${u.name}`) // built-in command such as /clear
       continue
     }
-    r.used = u
+    r.used = r.used ? mergeUsage(r.used, u) : u
   }
 
   const builtInAgents = new Set(availability?.builtInAgents)
@@ -681,10 +728,14 @@ export function joinInventory(inv: Inventory | null, availability: SessionAvaila
   return [...rows.values()]
 }
 
-/** Rows enabled in config or listed in ≥ 1 session that no session used (used is always null). */
+/**
+ * Loaded items that no session used (used is always null). When any session recorded availability,
+ * "loaded" = listed in ≥ 1 session; otherwise = enabled in today's config (built-ins excluded).
+ */
 export function unusedAcrossSessions(sessions: InventoryRow[][]): InventoryRow[] {
   const merged = new Map<string, InventoryRow>()
   const used = new Set<string>()
+  const anyRecorded = sessions.some((rows) => rows.some((r) => r.listedInSession !== null))
   for (const rows of sessions) {
     for (const r of rows) {
       const key = `${r.kind}\0${r.name}`
@@ -696,7 +747,7 @@ export function unusedAcrossSessions(sessions: InventoryRow[][]): InventoryRow[]
       merged.set(key, m)
     }
   }
-  return [...merged].flatMap(([key, r]) =>
-    !used.has(key) && (r.configured?.state === 'enabled' || r.listedInSession === true) ? [r] : [],
-  )
+  const loaded = (r: InventoryRow) =>
+    anyRecorded ? r.listedInSession === true : r.configured?.state === 'enabled' && r.scope !== 'builtin'
+  return [...merged].flatMap(([key, r]) => (!used.has(key) && loaded(r) ? [r] : []))
 }

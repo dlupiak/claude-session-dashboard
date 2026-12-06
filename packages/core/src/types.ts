@@ -259,7 +259,11 @@ export interface SessionDetail {
   typedCommands?: { name: string; timestamp: string }[]
 }
 
-/** Names offered to the model during a session, from listing attachments (sorted, unique). */
+/**
+ * Names offered to the model during a session, from listing attachments (sorted, unique).
+ * "Listed" = listed at some point in the session: a union over the whole transcript; later removals
+ * (removedNames/removedTypes) are not subtracted.
+ */
 export interface SessionAvailability {
   /** Union of skill_listing.names */
   skills: string[]
@@ -267,8 +271,10 @@ export interface SessionAvailability {
   agents: string[]
   /** builtInTypes ∪ builtInPluginTypes */
   builtInAgents: string[]
-  /** mcp_instructions_delta names, deferred_tools_delta pending/needsAuth/failed servers, and server segments of mcp__ tool names */
+  /** mcp_instructions_delta names and server segments of mcp__ tool names */
   mcpServers: string[]
+  /** deferred_tools_delta pending/needsAuth/failed servers: reported but not connected, so not counted as listed */
+  mcpServersNotConnected?: string[]
   /** mcp__* tool names from deferred_tools_delta and api-request-shape */
   mcpTools: string[]
   /** invoked_skills entries whose path starts with 'bundled:' */
