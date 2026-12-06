@@ -40,8 +40,9 @@ Each entry: decision / alternatives / why.
 10. **Session detail "tab"**: the page had no tabs; a two-tab bar (Overview | Inventory) driven by
     the `tab` search param was added instead of a separate route.
 
-11. **"Unused but loaded"** = items enabled in today's config, or listed in at least one of the
-    last N sessions, that no one of those N sessions used. N defaults to 20, set via `?n=`.
+11. **"Unused but loaded"** = items no one of the last N sessions used that were loaded: when any of
+    those sessions recorded availability, "loaded" = listed in at least one session; otherwise =
+    enabled in today's config (built-ins excluded). N defaults to 20, set via `?n=`.
 
 12. **Token attribution** only from `attributionSkill` / `attributionMcpServer` request fields and
     subagent request totals. Skills without attribution fields show "—" (not attributable),
@@ -55,14 +56,21 @@ Each entry: decision / alternatives / why.
     `disabledMcpServers` (checked against the real `~/.claude.json` format, not copied). Why:
     avoids collisions with user server names and makes the disable lookup exact.
 
-15. **Typed slash commands** (`<command-name>/x</command-name>`) count as skill usage only when the
-    name matches a configured or listed skill; otherwise they are built-in commands and dropped.
+15. **Typed slash commands** (`<command-name>/x</command-name>`) that match no configured or listed
+    skill are dropped only when the name is in `BUILTIN_COMMANDS`; others stay with scope `unknown`.
 
 16. **Enable/disable state applies after precedence**: a disabled project server does not hand its
     name to a lower-scope server of the same name.
 
 17. **URLs parsed by regex in core** (no `URL` global in the mod runtime). Unparseable URL → empty
     endpoint. Non-default ports kept in the host.
+
+18. **Config dir never comes from the client.** Session inventory reads project config only from the
+    transcript's cwd (none → user/global only, `projectResolved: false`); project inventory only for
+    a scanned project, from its recorded cwd.
+
+19. **"Listed" = listed at some point in the session** (union; removals not subtracted). Pending,
+    needs-auth and failed MCP servers go to `mcpServersNotConnected`, not `mcpServers`.
 
 ## Blocked
 (none yet)
