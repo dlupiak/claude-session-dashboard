@@ -61,7 +61,11 @@ export interface SessionInventory {
   resolvedAt: string
   warnings: string[]
   availabilityRecorded: boolean
+  /** Config dir the project scopes were read from ('' = none). */
   projectPath: string
+  projectName: string
+  /** False when the transcript recorded no cwd: only user/global config was read. */
+  projectResolved: boolean
 }
 
 export interface ProjectInventory {
@@ -98,6 +102,8 @@ export async function buildSessionInventory(
     warnings: inv.warnings,
     availabilityRecorded: detail.availability !== undefined,
     projectPath: ctx.projectPath,
+    projectName: detail.projectName,
+    projectResolved: ctx.projectPath !== '',
   }
 }
 
@@ -122,7 +128,7 @@ export function buildProjectInventory(inv: Inventory, sessions: SessionUsage[]):
     rows: [...rows.values()],
     sessions: sessions.map(({ sessionId, startedAt }) => ({ sessionId, startedAt })),
     matrix,
-    unused: unusedAcrossSessions([configRows, ...perSession]),
+    unused: unusedAcrossSessions(perSession),
     resolvedAt: inv.resolvedAt,
     warnings: inv.warnings,
   }
@@ -154,7 +160,9 @@ export function buildGlobalInventory(global: Inventory, projects: ProjectUsage[]
 // --- Session loading (cached) ---
 
 // ponytail: keyed on the main JSONL mtime only; subagent files written later won't invalidate.
-const usageCache = new Map<string, { mtimeMs: number; data: SessionUsage }>()
+export const USAGE_CACHE_MAX = 500
+/** Insertion-ordered: the first key is the oldest. Exported for tests. */
+export const usageCache = new Map<string, { mtimeMs: number; data: SessionUsage }>()
 
 export async function loadSessionUsage(s: SessionSummaryWithPath): Promise<SessionUsage | null> {
   const stat = await fs.stat(s.filePath).catch(() => null)
@@ -169,7 +177,9 @@ export async function loadSessionUsage(s: SessionSummaryWithPath): Promise<Sessi
     availability: detail.availability,
     usage: extractUsage(detail),
   }
+  usageCache.delete(s.filePath)
   usageCache.set(s.filePath, { mtimeMs: stat.mtimeMs, data })
+  if (usageCache.size > USAGE_CACHE_MAX) usageCache.delete(usageCache.keys().next().value!)
   return data
 }
 
@@ -187,7 +197,7 @@ export async function loadSessionUsages(summaries: SessionSummaryWithPath[]): Pr
 export interface ProjectSessions {
   projectPath: string
   projectName: string
-  /** Real working directory (session cwd) when known, else the decoded project path. */
+  /** Recorded session cwd; '' when no session recorded one (then only user/global config is read). */
   configPath: string
   lastActiveAt: string
   sessions: SessionSummaryWithPath[]
@@ -195,8 +205,19 @@ export interface ProjectSessions {
 
 /** All projects with sessions, newest activity first; sessions newest first. */
 export async function listProjectSessions(): Promise<ProjectSessions[]> {
+  return groupProjects(await scanAllSessionsWithPaths())
+}
+
+/** Scanned project by its path; throws when the path isn't one of them (never trust it as a config dir). */
+export function findProject(projects: ProjectSessions[], projectPath: string): ProjectSessions {
+  const project = projects.find((p) => p.projectPath === projectPath)
+  if (!project) throw new Error('Project not found')
+  return project
+}
+
+export function groupProjects(summaries: SessionSummaryWithPath[]): ProjectSessions[] {
   const byProject = new Map<string, ProjectSessions>()
-  for (const s of await scanAllSessionsWithPaths()) {
+  for (const s of summaries) {
     const p = byProject.get(s.projectPath) ?? {
       projectPath: s.projectPath,
       projectName: s.projectName,
@@ -208,6 +229,5 @@ export async function listProjectSessions(): Promise<ProjectSessions[]> {
     if (!p.configPath && s.cwd) p.configPath = s.cwd
     byProject.set(s.projectPath, p)
   }
-  for (const p of byProject.values()) p.configPath ||= p.projectPath
   return [...byProject.values()]
 }

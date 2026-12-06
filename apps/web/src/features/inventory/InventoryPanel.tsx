@@ -4,7 +4,7 @@ import { formatDateTime, formatTokenCount, formatUSD } from '@/lib/utils/format'
 import { usePrivacy } from '@/features/privacy/PrivacyContext'
 import type { SessionInventory } from './inventory.server'
 import { FilterBar, ScopeBadge, StateBadge, Warnings } from './ui'
-import { itemSource, matchesFilter, type InventoryFilter } from './inventory.types'
+import { anonymizeInventoryText, itemSource, matchesFilter, type InventoryFilter } from './inventory.types'
 
 const TH = 'px-3 py-2 text-left text-[11px] font-medium text-gray-400'
 const TD = 'px-3 py-1.5 text-xs text-gray-300'
@@ -13,17 +13,12 @@ function time(iso: string | null): string {
   return iso ? formatDateTime(iso) : '—'
 }
 
-function Listed({ value }: { value: boolean | null }) {
-  if (value === null) return <span className="text-gray-500" title="not recorded">?</span>
-  return value ? <span className="text-emerald-400">{'✓'}</span> : <span className="text-gray-500">{'✗'}</span>
-}
-
 function UsedTable({ rows }: { rows: InventoryRow[] }) {
   return (
     <table aria-label="Used in session" className="w-full">
       <thead>
         <tr className="border-b border-gray-800">
-          {['Name', 'Kind', 'Scope', 'Count', 'First use', 'Last use', 'Tokens', 'Cost'].map((h) => (
+          {['Name', 'Kind', 'Scope (now)', 'Count', 'First use', 'Last use', 'Tokens in attributed requests', 'Cost'].map((h) => (
             <th key={h} className={TH}>{h}</th>
           ))}
         </tr>
@@ -49,12 +44,12 @@ function UsedTable({ rows }: { rows: InventoryRow[] }) {
   )
 }
 
-function AvailableTable({ rows, anonymizePath }: { rows: InventoryRow[]; anonymizePath: (p: string) => string }) {
+function AvailableTable({ label, rows, anonymizePath }: { label: string; rows: InventoryRow[]; anonymizePath: (p: string) => string }) {
   return (
-    <table aria-label="Available" className="w-full">
+    <table aria-label={label} className="w-full">
       <thead>
         <tr className="border-b border-gray-800">
-          {['Name', 'Kind', 'Scope', 'State', 'Listed', 'Source', 'MCP', 'Tools used'].map((h) => (
+          {['Name', 'Kind', 'Scope (now)', 'State (now)', 'Source', 'MCP', 'Tools used'].map((h) => (
             <th key={h} className={TH}>{h}</th>
           ))}
         </tr>
@@ -69,7 +64,6 @@ function AvailableTable({ rows, anonymizePath }: { rows: InventoryRow[]; anonymi
               <td className={TD}>{r.kind}</td>
               <td className={TD}><ScopeBadge scope={r.scope} pluginId={c?.plugin?.id} /></td>
               <td className={TD}>{c ? <StateBadge item={c} /> : <span className="whitespace-nowrap text-[10px] text-gray-500">not configured now</span>}</td>
-              <td className={TD}><Listed value={r.listedInSession} /></td>
               <td className={`${TD} max-w-56 truncate font-mono text-[10px] text-gray-500`} title={c ? itemSource(c, anonymizePath) : undefined}>
                 {c ? itemSource(c, anonymizePath) : '—'}
               </td>
@@ -91,14 +85,27 @@ function AvailableTable({ rows, anonymizePath }: { rows: InventoryRow[]; anonymi
   )
 }
 
+function AvailableSection({ title, note, rows, anonymize }: { title: string; note?: string; rows: InventoryRow[]; anonymize: (p: string) => string }) {
+  return (
+    <div className="overflow-x-auto rounded-xl border border-gray-800 bg-gray-900/50 p-4">
+      <h3 className="text-sm font-semibold text-gray-300">
+        {title} ({rows.length})
+      </h3>
+      {note && <p className="mt-0.5 text-[10px] text-gray-500">{note}</p>}
+      <div className="mt-2">
+        <AvailableTable label={title} rows={rows} anonymizePath={anonymize} />
+      </div>
+    </div>
+  )
+}
+
 export function InventoryPanel({ data }: { data: SessionInventory }) {
-  const { anonymizePath } = usePrivacy()
+  const { privacyMode, anonymizeProjectName } = usePrivacy()
   const [filter, setFilter] = useState<InventoryFilter>({ kind: 'all', hiddenScopes: [] })
   const scopes = [...new Set(data.rows.map((r) => r.scope))]
   const visible = data.rows.filter((r) => matchesFilter(r, filter))
   const used = visible.filter((r) => r.used).sort((a, b) => (b.used?.count ?? 0) - (a.used?.count ?? 0))
-  const available = visible.filter((r) => r.configured || r.listedInSession)
-  const anon = (p: string) => anonymizePath(p) // drop the optional projectName arg
+  const anon = (text: string) => (privacyMode ? anonymizeInventoryText(text, data.projectPath, anonymizeProjectName(data.projectName)) : text)
 
   return (
     <div className="space-y-4">
@@ -110,6 +117,9 @@ export function InventoryPanel({ data }: { data: SessionInventory }) {
           <span className="text-gray-300">Configured now:</span> read {formatDateTime(data.resolvedAt)}; may differ from when
           this session ran
         </p>
+        {!data.projectResolved && (
+          <p className="mt-2 text-xs text-amber-400">Project directory not recorded in transcript; showing user/global config only</p>
+        )}
         {!data.availabilityRecorded && (
           <p className="mt-2 text-xs text-amber-400">
             This transcript does not record what was available at session start; Available shows today's config.
@@ -131,14 +141,25 @@ export function InventoryPanel({ data }: { data: SessionInventory }) {
         )}
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-gray-800 bg-gray-900/50 p-4">
-        <h3 className="text-sm font-semibold text-gray-300">Available ({available.length})</h3>
-        <div className="mt-2">
-          <AvailableTable rows={available} anonymizePath={anon} />
-        </div>
-      </div>
+      {data.availabilityRecorded ? (
+        <>
+          <AvailableSection
+            title="Listed in session"
+            note="Listed to the model at some point in the session (later removals not subtracted)."
+            rows={visible.filter((r) => r.listedInSession)}
+            anonymize={anon}
+          />
+          <AvailableSection
+            title="Configured now, not listed in session"
+            rows={visible.filter((r) => r.configured && r.listedInSession === false)}
+            anonymize={anon}
+          />
+        </>
+      ) : (
+        <AvailableSection title="Available" rows={visible.filter((r) => r.configured)} anonymize={anon} />
+      )}
 
-      <Warnings warnings={data.warnings} anonymizePath={anon} />
+      <Warnings warnings={data.warnings} anonymize={anon} />
     </div>
   )
 }

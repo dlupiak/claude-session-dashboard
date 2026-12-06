@@ -90,8 +90,8 @@ export function FilterBar({
   )
 }
 
-/** Warnings embed paths mid-string; anonymize each home segment. */
-export function Warnings({ warnings, anonymizePath }: { warnings: string[]; anonymizePath: (p: string) => string }) {
+/** Warnings embed paths mid-string: `anonymize` must handle whole text (see anonymizeInventoryText). */
+export function Warnings({ warnings, anonymize }: { warnings: string[]; anonymize: (text: string) => string }) {
   if (warnings.length === 0) return null
   return (
     <details className="mt-4 text-xs text-gray-500">
@@ -100,7 +100,7 @@ export function Warnings({ warnings, anonymizePath }: { warnings: string[]; anon
       </summary>
       <ul className="mt-2 space-y-1 font-mono text-[11px]">
         {warnings.map((w) => (
-          <li key={w}>{w.replace(/\/(?:Users|home)\/[^/\s]+/g, (m) => anonymizePath(m))}</li>
+          <li key={w}>{anonymize(w)}</li>
         ))}
       </ul>
     </details>

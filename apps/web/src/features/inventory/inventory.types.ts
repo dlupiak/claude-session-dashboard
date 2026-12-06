@@ -15,6 +15,19 @@ export function itemSource(item: InventoryItem, anonymizePath: (p: string) => st
   return item.plugin ? item.plugin.id : item.source === 'built-in' ? item.source : anonymizePath(item.source)
 }
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Privacy-mode text/path anonymizer: the project config dir prefix becomes `.../<projectLabel>`,
+ * home user segments (`/Users/x`, `/home/x`, `C:\Users\x`) become `user`, anywhere in the text.
+ */
+export function anonymizeInventoryText(text: string, projectRoot: string, projectLabel: string): string {
+  const out = projectRoot
+    ? text.replace(new RegExp(`${escapeRe(projectRoot)}(?=$|[\\\\/\\s])`, 'g'), `.../${projectLabel}`)
+    : text
+  return out.replace(/(\/(?:Users|home)\/)[^/\s]+/g, '$1user').replace(/([A-Za-z]:\\Users\\)[^\\\s]+/gi, '$1user')
+}
+
 export interface InventoryFilter {
   kind: InventoryKind | 'all'
   hiddenScopes: InventoryScope[]

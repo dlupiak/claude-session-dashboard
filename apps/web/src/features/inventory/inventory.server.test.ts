@@ -4,12 +4,19 @@ import * as path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Inventory, InventoryContext, InventoryItem, UsageEntry } from '@core/inventory'
 import type { SessionAvailability, SessionDetail } from '@/lib/parsers/types'
+import type { SessionSummaryWithPath } from '@/lib/scanner/session-scanner'
 import {
   buildGlobalInventory,
   buildProjectInventory,
   buildSessionInventory,
+  findProject,
+  groupProjects,
+  loadSessionUsage,
   nodeInventoryIO,
+  usageCache,
+  USAGE_CACHE_MAX,
 } from './inventory.server'
+import { projectInventoryInput, sessionInventoryInput } from './inventory.api'
 
 const SECRETS = ['SECRET_ENV_VALUE', 'Bearer header-secret-123', 'tok-arg-999', '/private/path']
 
@@ -99,6 +106,13 @@ describe('buildSessionInventory', () => {
     for (const s of SECRETS) expect(json).not.toContain(s)
   })
 
+  it('without a recorded cwd resolves global config only and says so', async () => {
+    const out = await buildSessionInventory(nodeInventoryIO, { ...ctx, projectPath: '' }, detail({ availability: AVAIL } as Partial<SessionDetail>))
+    expect(out.projectResolved).toBe(false)
+    expect(out.rows.some((r) => r.scope === 'project')).toBe(false)
+    expect((await buildSessionInventory(nodeInventoryIO, ctx, detail())).projectResolved).toBe(true)
+  })
+
   it('reports availability not recorded', async () => {
     const out = await buildSessionInventory(nodeInventoryIO, ctx, detail())
     expect(out.availabilityRecorded).toBe(false)
@@ -140,7 +154,8 @@ describe('buildProjectInventory', () => {
     expect(out.matrix['agent:reviewer']).toEqual(['listed', 'unknown'])
     expect(out.matrix['skill:idle']).toEqual(['none', 'unknown'])
     expect(out.matrix['skill:ghost']).toEqual(['none', 'used'])
-    expect(out.unused.map((r) => r.name).sort()).toEqual(['deploy', 'docs', 'idle', 'reviewer'])
+    // s2 recorded availability, so "loaded" = listed in a session: configured-only 'idle' doesn't count
+    expect(out.unused.map((r) => r.name).sort()).toEqual(['deploy', 'docs', 'reviewer'])
   })
 })
 
@@ -165,5 +180,48 @@ describe('buildGlobalInventory', () => {
     ])
     expect(out.find((i) => i.name === 'lint')?.usedInProjects).toEqual([{ projectPath: '/p', projectName: 'p', count: 3 }])
     expect(out.find((i) => i.name === 'deploy')?.usedInProjects).toEqual([])
+  })
+})
+
+const summary = (sessionId: string, projectPath: string, extra: Partial<SessionSummaryWithPath> = {}): SessionSummaryWithPath =>
+  ({ sessionId, projectPath, projectName: path.basename(projectPath), startedAt: '1', lastActiveAt: '1', filePath: `/x/${sessionId}.jsonl`, ...extra }) as SessionSummaryWithPath
+
+describe('project lookup', () => {
+  it('takes the config path only from a recorded cwd, never from the project path', () => {
+    const projects = groupProjects([summary('a', '/p/one'), summary('b', '/p/two', { cwd: '/real/two' })])
+    expect(findProject(projects, '/p/one').configPath).toBe('')
+    expect(findProject(projects, '/p/two').configPath).toBe('/real/two')
+  })
+
+  it('throws for a project that was not scanned', () => {
+    expect(() => findProject(groupProjects([summary('a', '/p/one')]), '/etc')).toThrow('Project not found')
+  })
+})
+
+describe('server fn input validation', () => {
+  it('accepts plain session ids and rejects traversal and NUL', () => {
+    expect(sessionInventoryInput.safeParse({ sessionId: 'abc-123_X', projectPath: '/p' }).success).toBe(true)
+    for (const sessionId of ['../x', 'a/b', 'a.b', '']) expect(sessionInventoryInput.safeParse({ sessionId, projectPath: '/p' }).success).toBe(false)
+    expect(sessionInventoryInput.safeParse({ sessionId: 'a', projectPath: '/p\0x' }).success).toBe(false)
+    expect(projectInventoryInput.safeParse({ projectPath: '/p\0x', n: 5 }).success).toBe(false)
+  })
+})
+
+describe('usage cache', () => {
+  it(`keeps at most ${USAGE_CACHE_MAX} entries, dropping the oldest`, async () => {
+    const dir = path.join(root, 'cache')
+    await fs.mkdir(dir, { recursive: true })
+    const total = USAGE_CACHE_MAX + 3
+    const files = await Promise.all(
+      Array.from({ length: total }, async (_, i) => {
+        const filePath = path.join(dir, `s${i}.jsonl`)
+        await fs.writeFile(filePath, '')
+        return summary(`s${i}`, '/p', { filePath })
+      }),
+    )
+    for (const f of files) await loadSessionUsage(f)
+    expect(usageCache.size).toBe(USAGE_CACHE_MAX)
+    expect(usageCache.has(files[0].filePath)).toBe(false)
+    expect(usageCache.has(files[total - 1].filePath)).toBe(true)
   })
 })

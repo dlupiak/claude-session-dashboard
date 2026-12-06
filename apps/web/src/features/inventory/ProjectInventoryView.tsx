@@ -5,14 +5,14 @@ import { format } from 'date-fns'
 import { formatDateTime } from '@/lib/utils/format'
 import { usePrivacy } from '@/features/privacy/PrivacyContext'
 import { projectInventoryQuery } from './inventory.queries'
-import { matchesFilter, rowKey, type InventoryFilter, type MatrixCell } from './inventory.types'
+import { anonymizeInventoryText, matchesFilter, rowKey, type InventoryFilter, type MatrixCell } from './inventory.types'
 import { FilterBar, ScopeBadge, ToggleButton, Warnings } from './ui'
 
 const N_OPTIONS = [10, 20, 50] as const
 
 const CELL: Record<MatrixCell, { glyph: string; className: string; title: string }> = {
   used: { glyph: '●', className: 'text-brand-400', title: 'used' },
-  listed: { glyph: '○', className: 'text-gray-400', title: 'listed, not used' },
+  listed: { glyph: '○', className: 'text-gray-400', title: 'listed at some point in session, not used' },
   none: { glyph: '·', className: 'text-gray-600', title: 'not listed' },
   unknown: { glyph: '?', className: 'text-gray-600', title: 'not recorded' },
 }
@@ -27,7 +27,7 @@ export function ProjectInventoryView({
   onChangeN: (n: number) => void
 }) {
   const { data, isLoading, error } = useQuery(projectInventoryQuery(projectPath, n))
-  const { anonymizePath, anonymizeProjectName } = usePrivacy()
+  const { privacyMode, anonymizeProjectName } = usePrivacy()
   const [filter, setFilter] = useState<InventoryFilter>({ kind: 'all', hiddenScopes: [] })
 
   if (isLoading) return <div className="h-64 animate-pulse rounded-xl bg-gray-900/50" />
@@ -35,12 +35,17 @@ export function ProjectInventoryView({
 
   const rows = data.rows.filter((r) => matchesFilter(r, filter))
   const unused = data.unused.filter((r) => matchesFilter(r, filter))
+  const anon = (text: string) => (privacyMode ? anonymizeInventoryText(text, data.configPath, anonymizeProjectName(data.projectName)) : text)
 
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-4">
         <h2 className="text-sm font-semibold text-gray-300">{anonymizeProjectName(data.projectName)}</h2>
-        <p className="mt-0.5 font-mono text-[10px] text-gray-500">{anonymizePath(data.configPath)}</p>
+        {data.projectResolved ? (
+          <p className="mt-0.5 font-mono text-[10px] text-gray-500">{anon(data.configPath)}</p>
+        ) : (
+          <p className="mt-0.5 text-xs text-amber-400">Project directory not recorded in transcripts; showing user/global config only</p>
+        )}
         <p className="mt-1 text-xs text-gray-400">
           Configured now: read {formatDateTime(data.resolvedAt)}. Usage and listings from each session transcript.
         </p>
@@ -69,7 +74,7 @@ export function ProjectInventoryView({
           <thead>
             <tr className="border-b border-gray-800">
               <th className="px-2 py-2 text-left text-[11px] font-medium text-gray-400">Item</th>
-              <th className="px-2 py-2 text-left text-[11px] font-medium text-gray-400">Scope</th>
+              <th className="px-2 py-2 text-left text-[11px] font-medium text-gray-400">Scope (now)</th>
               {data.sessions.map((s) => (
                 <th key={s.sessionId} className="px-1 py-2 text-[10px] font-normal text-gray-500">
                   <Link
@@ -107,7 +112,8 @@ export function ProjectInventoryView({
       <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-4">
         <h3 className="text-sm font-semibold text-gray-300">Unused but loaded ({unused.length})</h3>
         <p className="mt-0.5 text-[10px] text-gray-500">
-          Enabled now or listed in at least one of these sessions, and used by none of them.
+          Listed at some point in at least one of these sessions (or, when no session recorded listings, enabled now), and
+          used by none of them.
         </p>
         <div className="mt-2 flex flex-wrap gap-1.5">
           {unused.map((r) => (
@@ -118,7 +124,7 @@ export function ProjectInventoryView({
         </div>
       </div>
 
-      <Warnings warnings={data.warnings} anonymizePath={(p) => anonymizePath(p)} />
+      <Warnings warnings={data.warnings} anonymize={anon} />
     </div>
   )
 }

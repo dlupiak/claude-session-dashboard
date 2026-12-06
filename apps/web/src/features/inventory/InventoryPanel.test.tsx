@@ -55,7 +55,16 @@ const ROWS: InventoryRow[] = [
 ]
 
 function data(extra: Partial<SessionInventory> = {}): SessionInventory {
-  return { rows: ROWS, resolvedAt: '2026-12-06T10:00:00Z', warnings: [], availabilityRecorded: true, projectPath: '/work/p', ...extra }
+  return {
+    rows: ROWS,
+    resolvedAt: '2026-12-06T10:00:00Z',
+    warnings: [],
+    availabilityRecorded: true,
+    projectPath: '/work/p',
+    projectName: 'p',
+    projectResolved: true,
+    ...extra,
+  }
 }
 
 function renderPanel(d = data()) {
@@ -67,7 +76,8 @@ function renderPanel(d = data()) {
 }
 
 const usedTable = () => screen.getByRole('table', { name: 'Used in session' })
-const availableTable = () => screen.getByRole('table', { name: 'Available' })
+const availableTable = () => screen.getByRole('table', { name: 'Listed in session' })
+const notListedTable = () => screen.getByRole('table', { name: 'Configured now, not listed in session' })
 
 describe('InventoryPanel', () => {
   it('renders used and available rows', () => {
@@ -77,7 +87,7 @@ describe('InventoryPanel', () => {
     expect(within(usedTable()).queryByText('docs')).toBeNull()
     expect(within(availableTable()).getByText('docs')).toBeTruthy()
     expect(within(availableTable()).getByText('docs.example.com')).toBeTruthy()
-    expect(within(availableTable()).getByText(/overridden by user/)).toBeTruthy()
+    expect(within(notListedTable()).getByText(/overridden by user/)).toBeTruthy()
     expect(screen.getByText(/may differ from when this session ran/)).toBeTruthy()
   })
 
@@ -101,6 +111,41 @@ describe('InventoryPanel', () => {
     const { container } = renderPanel()
     expect(container.innerHTML).not.toContain('alice')
     expect(container.innerHTML).toContain('/Users/user/.claude.json')
+  })
+
+  it('anonymizes project and Windows paths in sources and warnings in privacy mode', () => {
+    localStorage.setItem('claude-dashboard:privacy-mode', 'true')
+    const { container } = renderPanel(
+      data({ warnings: ['Malformed JSON: /work/p/.mcp.json', 'Malformed JSON: C:\\Users\\alice\\.claude.json'] }),
+    )
+    fireEvent.click(screen.getByText(/config warnings/))
+    const html = container.innerHTML
+    expect(html).not.toContain('/work/p')
+    expect(html).not.toContain('alice')
+    expect(html).toContain('.../project-1/.claude/skills/deploy/SKILL.md')
+    expect(html).toContain('Malformed JSON: .../project-1/.mcp.json')
+    expect(html).toContain('C:\\Users\\user\\.claude.json')
+  })
+
+  it('labels scope and state as of now and tokens as attributed', () => {
+    renderPanel()
+    expect(within(usedTable()).getByText('Scope (now)')).toBeTruthy()
+    expect(within(usedTable()).getByText('Tokens in attributed requests')).toBeTruthy()
+    expect(within(notListedTable()).getByText('State (now)')).toBeTruthy()
+    expect(within(availableTable()).getByText('docs')).toBeTruthy()
+    expect(within(notListedTable()).getByText('deploy')).toBeTruthy()
+    expect(within(notListedTable()).queryByText('docs')).toBeNull()
+  })
+
+  it('shows one Available table when availability is not recorded', () => {
+    renderPanel(data({ availabilityRecorded: false }))
+    expect(screen.getByRole('table', { name: 'Available' })).toBeTruthy()
+    expect(screen.queryByRole('table', { name: 'Listed in session' })).toBeNull()
+  })
+
+  it('notes when the project directory is not recorded', () => {
+    renderPanel(data({ projectResolved: false, projectPath: '' }))
+    expect(screen.getByText('Project directory not recorded in transcript; showing user/global config only')).toBeTruthy()
   })
 
   it('shows the not-recorded note only when availability is missing', () => {

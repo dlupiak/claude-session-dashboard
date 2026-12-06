@@ -4,20 +4,20 @@ import { formatDateTime } from '@/lib/utils/format'
 import { usePrivacy } from '@/features/privacy/PrivacyContext'
 import { globalInventoryQuery } from './inventory.queries'
 import { FilterBar, ScopeBadge, StateBadge, Warnings } from './ui'
-import { itemSource, matchesFilter, type InventoryFilter } from './inventory.types'
+import { anonymizeInventoryText, itemSource, matchesFilter, type InventoryFilter } from './inventory.types'
 
 const TH = 'px-3 py-2 text-left text-[11px] font-medium text-gray-400'
 const TD = 'px-3 py-1.5 text-xs text-gray-300'
 
 export function GlobalInventoryView({ onSelectProject }: { onSelectProject: (projectPath: string) => void }) {
   const { data, isLoading, error } = useQuery(globalInventoryQuery)
-  const { anonymizePath, anonymizeProjectName } = usePrivacy()
+  const { privacyMode, anonymizeProjectName } = usePrivacy()
   const [filter, setFilter] = useState<InventoryFilter>({ kind: 'all', hiddenScopes: [] })
 
   if (isLoading) return <div className="h-64 animate-pulse rounded-xl bg-gray-900/50" />
   if (error || !data) return <p className="text-sm text-red-400">Failed to load inventory: {error?.message ?? 'no data'}</p>
 
-  const anon = (p: string) => anonymizePath(p)
+  const anon = (text: string) => (privacyMode ? anonymizeInventoryText(text, '', '') : text)
   const items = data.items.filter((i) => matchesFilter(i, filter))
 
   return (
@@ -93,7 +93,7 @@ export function GlobalInventoryView({ onSelectProject }: { onSelectProject: (pro
         </table>
       </div>
 
-      <Warnings warnings={data.warnings} anonymizePath={anon} />
+      <Warnings warnings={data.warnings} anonymize={anon} />
     </div>
   )
 }
