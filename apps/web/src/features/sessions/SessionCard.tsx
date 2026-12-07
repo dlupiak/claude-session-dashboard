@@ -10,15 +10,17 @@ import { RunningTimer } from './RunningTimer'
 
 export function SessionCard({ session }: { session: SessionSummary }) {
   const { privacyMode, anonymizePath, anonymizeProjectName, anonymizeBranch } = usePrivacy()
+  // Worktree sessions show their parent repo; the worktree name gets a badge
   const displayName = privacyMode
-    ? anonymizeProjectName(session.projectName)
-    : session.projectName
+    ? anonymizeProjectName(session.repoName)
+    : session.repoName
   const displayCwd = session.cwd
-    ? anonymizePath(session.cwd, session.projectName)
+    ? anonymizePath(session.cwd, session.repoName)
     : null
   // Titles are free text that may name the project, so hide them in privacy mode
   const title = privacyMode ? null : session.title
   const displayBranch = session.branch ? anonymizeBranch(session.branch) : null
+  const displayWorktree = session.worktree ? anonymizeBranch(session.worktree) : null
 
   return (
     <Link
@@ -33,6 +35,14 @@ export function SessionCard({ session }: { session: SessionSummary }) {
             <h3 className="truncate text-sm font-semibold text-gray-100">
               {title ?? displayName}
             </h3>
+            {displayWorktree && (
+              <span
+                title="Git worktree"
+                className="max-w-40 shrink-0 truncate rounded bg-gray-800 px-1.5 py-0.5 font-mono text-[10px] text-gray-400"
+              >
+                worktree {displayWorktree}
+              </span>
+            )}
             <StatusBadge isActive={session.isActive} />
             {session.sourceLabel && (
               <SourceBadge sourceLabel={session.sourceLabel} platform={session.sourcePlatform} />

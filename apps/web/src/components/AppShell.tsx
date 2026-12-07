@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { ActiveSessionsBadge } from '@/features/sessions/ActiveSessionsBadge'
 import { appInfoQuery } from '@/features/settings/app-info.queries'
+import { usePrivacy } from '@/features/privacy/PrivacyContext'
 
 const NAV_ITEMS = [
   {
@@ -24,6 +25,18 @@ const NAV_ITEMS = [
         <rect x="1" y="8" width="3" height="7" rx="0.5" />
         <rect x="6.5" y="4" width="3" height="11" rx="0.5" />
         <rect x="12" y="1" width="3" height="14" rx="0.5" />
+      </svg>
+    ),
+  },
+  {
+    to: '/inventory',
+    label: 'Inventory',
+    icon: (
+      <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <rect x="2" y="2" width="5" height="5" rx="1" />
+        <rect x="9" y="2" width="5" height="5" rx="1" />
+        <rect x="2" y="9" width="5" height="5" rx="1" />
+        <rect x="9" y="9" width="5" height="5" rx="1" />
       </svg>
     ),
   },
@@ -54,6 +67,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const matches = useMatches()
   const currentPath = matches[matches.length - 1]?.pathname ?? ''
   const { data: appInfo } = useQuery(appInfoQuery)
+  const { anonymizePath } = usePrivacy()
 
   return (
     <div className="flex min-h-screen">
@@ -131,9 +145,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           {appInfo && (
             <p
               className="mt-1.5 truncate text-[10px] text-gray-500"
-              title={`v${appInfo.version} · ${appInfo.appPath}`}
+              title={`v${appInfo.version} · ${anonymizePath(appInfo.appPath)}`}
             >
-              v{appInfo.version} · {appInfo.appPath}
+              v{appInfo.version} · {anonymizePath(appInfo.appPath)}
             </p>
           )}
         </div>

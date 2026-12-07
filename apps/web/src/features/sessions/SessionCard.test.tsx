@@ -15,6 +15,9 @@ describe('SessionCard', () => {
     sessionId: 'f656e46e-bfaa-4997-8b69-d2d955ea2bfc',
     projectPath: '/Users/test/projects/my-app',
     projectName: 'my-app',
+    repoPath: '/Users/test/projects/my-app',
+    repoName: 'my-app',
+    worktree: null,
     branch: 'feature/test-branch',
     cwd: '/Users/test/projects/my-app',
     startedAt: '2026-02-25T10:00:00.000Z',
@@ -89,6 +92,42 @@ describe('SessionCard', () => {
       )
       expect(container.textContent).not.toContain('Refactor auth flow')
       expect(container.textContent).not.toContain('my-app')
+    } finally {
+      localStorage.removeItem('claude-dashboard:privacy-mode')
+    }
+  })
+
+  const worktreeSession: SessionSummary = {
+    ...mockSession,
+    projectPath: '/Users/test/projects/my/app//claude/worktrees/fix/login',
+    projectName: 'login',
+    repoPath: '/Users/test/projects/my-app',
+    repoName: 'my-app',
+    worktree: 'fix-login',
+    cwd: '/Users/test/projects/my-app/.claude/worktrees/fix-login',
+  }
+
+  it('shows the repo name and a worktree label for a worktree session', () => {
+    render(
+      <PrivacyProvider>
+        <SessionCard session={worktreeSession} />
+      </PrivacyProvider>
+    )
+    expect(screen.getByRole('heading').textContent).toBe('my-app')
+    expect(screen.getByTitle('Git worktree').textContent).toContain('fix-login')
+  })
+
+  it('anonymizes the repo and worktree names in privacy mode', () => {
+    localStorage.setItem('claude-dashboard:privacy-mode', 'true')
+    try {
+      const { container } = render(
+        <PrivacyProvider>
+          <SessionCard session={worktreeSession} />
+        </PrivacyProvider>
+      )
+      expect(container.textContent).not.toContain('my-app')
+      expect(container.textContent).not.toContain('fix-login')
+      expect(screen.getByTitle('Git worktree').textContent).toMatch(/branch-\d+/)
     } finally {
       localStorage.removeItem('claude-dashboard:privacy-mode')
     }

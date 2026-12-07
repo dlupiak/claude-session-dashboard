@@ -10,6 +10,7 @@ import {
   SYNTHETIC_MODEL,
   type SessionIO,
 } from '@core/session-parser'
+import { repoOf } from '@core/worktree'
 import { activeDurationMs } from '@/lib/utils/active-time'
 
 // Pure parsing lives in packages/core (shared with the Claude Code mod); this module adds Node file IO.
@@ -122,6 +123,7 @@ export async function parseSummary(
     sessionId,
     projectPath,
     projectName,
+    ...(cwd ? repoOf(cwd) : { repoPath: projectPath, repoName: projectName, worktree: null }),
     branch,
     cwd,
     startedAt,

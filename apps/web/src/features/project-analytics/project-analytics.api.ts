@@ -11,9 +11,14 @@ import {
 import type { ResolvedTimeRange } from '@/lib/filters/time-range'
 import { groupOwnedBySession, sessionActiveMs } from '@/lib/utils/active-time'
 
+/** One row per repo: git worktree sessions are grouped under their parent repo. */
 export interface ProjectAnalytics {
+  /** Repo path (LedgerSession.repoPath) */
   projectPath: string
+  /** Repo name (LedgerSession.repoName) */
   projectName: string
+  /** Distinct worktrees among the repo's sessions in range */
+  worktrees: number
   totalSessions: number
   activeSessions: number
   totalMessages: number
@@ -53,18 +58,22 @@ export function aggregateProjectAnalytics(
     return o ? sessionActiveMs(o, range) : 0
   }
 
+  // Owned messages/requests go to their owning session's repo, even when that session is out of range
+  const repoOf = new Map(ledger.sessions.map((s) => [s.sessionId, s.repoPath]))
+  const bucketOf = (sessionId: string) => buckets.get(repoOf.get(sessionId) ?? '')
+
   for (const s of ledger.sessions) {
     if (range && !isSessionInRange(s, range)) continue
-    const b = buckets.get(s.projectPath) ?? { sessions: [], messages: 0, requests: [] }
+    const b = buckets.get(s.repoPath) ?? { sessions: [], messages: 0, requests: [] }
     b.sessions.push(s)
-    buckets.set(s.projectPath, b)
+    buckets.set(s.repoPath, b)
   }
   for (const m of ledger.messages) {
-    const b = buckets.get(m.projectPath)
+    const b = bucketOf(m.sessionId)
     if (b && inRange(m.ts)) b.messages += 1
   }
   for (const r of ledger.requests) {
-    const b = buckets.get(r.projectPath)
+    const b = bucketOf(r.sessionId)
     if (b && inRange(Date.parse(r.timestamp))) b.requests.push(r)
   }
 
@@ -73,7 +82,8 @@ export function aggregateProjectAnalytics(
     const first = sessions[0]
     projects.push({
       projectPath,
-      projectName: first.projectName ?? projectPath.split('/').pop() ?? 'Unknown',
+      projectName: first.repoName,
+      worktrees: new Set(sessions.flatMap((s) => (s.worktree ? [s.worktree] : []))).size,
       totalSessions: sessions.length,
       activeSessions: sessions.filter((s) => s.isActive).length,
       totalMessages: messages,

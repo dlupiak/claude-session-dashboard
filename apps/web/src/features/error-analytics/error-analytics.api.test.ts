@@ -44,7 +44,7 @@ describe('collectErrorRecords', () => {
   function session(file: string, lines: string[]) {
     const filePath = path.join(tempDir, file)
     fs.writeFileSync(filePath, lines.join('\n'), 'utf-8')
-    return { sessionId: file.replace('.jsonl', ''), projectPath: '/home/user/project', projectName: 'project', filePath, startedAt: '2026-01-01T00:00:00Z' }
+    return { sessionId: file.replace('.jsonl', ''), projectPath: '/home/user/project', projectName: 'project', repoName: 'repo', worktree: 'wt-1', filePath, startedAt: '2026-01-01T00:00:00Z' }
   }
 
   it('reuses cached records while mtime is unchanged and re-parses after it changes', async () => {
@@ -83,7 +83,7 @@ describe('collectErrorRecords', () => {
       '2026-01-02T10:00:00Z',
       '2026-01-01T10:00:00Z',
     ])
-    expect(records[0]).toMatchObject({ sessionId: 'sess-b', category: 'File Not Found', projectName: 'project' })
+    expect(records[0]).toMatchObject({ sessionId: 'sess-b', category: 'File Not Found', projectName: 'project', repoName: 'repo', worktree: 'wt-1' })
     // api_error subtype skips the regexes
     expect(records[1].category).toBe('API Error')
     expect(records[2].message).toHaveLength(500)
@@ -160,6 +160,8 @@ describe('filterErrorsByRange', () => {
     sessionId: 's',
     projectPath: '/p',
     projectName: 'p',
+    repoName: 'p',
+    worktree: null,
     message: 'm',
     category: 'Other' as const,
   })

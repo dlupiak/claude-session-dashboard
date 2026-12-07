@@ -59,9 +59,9 @@ export async function paginateAndFilterSessions(
 ): Promise<PaginatedSessionsResult> {
   const { page, pageSize, search, status, project, sort = 'lastActive', sortDir = 'desc' } = input
 
-  // Extract distinct project names from full unfiltered set
+  // Distinct repo names (worktrees grouped under their repo) from the full unfiltered set
   const projects = Array.from(
-    new Set(allSessions.map((s) => s.projectName)),
+    new Set(allSessions.map((s) => s.repoName)),
   ).sort()
 
   // Apply filters
@@ -76,12 +76,14 @@ export async function paginateAndFilterSessions(
     filtered = filtered.filter((s) => !isEmptySession(s))
   }
 
-  // Search filter: case-insensitive substring on projectName/branch/sessionId/cwd/title
+  // Search filter: case-insensitive substring on projectName/repoName/worktree/branch/sessionId/cwd/title
   if (search) {
     const q = search.toLowerCase()
     filtered = filtered.filter(
       (s) =>
         s.projectName.toLowerCase().includes(q) ||
+        s.repoName.toLowerCase().includes(q) ||
+        s.worktree?.toLowerCase().includes(q) ||
         s.branch?.toLowerCase().includes(q) ||
         s.sessionId.toLowerCase().includes(q) ||
         s.cwd?.toLowerCase().includes(q) ||
@@ -96,9 +98,9 @@ export async function paginateAndFilterSessions(
     filtered = filtered.filter((s) => !s.isActive)
   }
 
-  // Project filter: exact match
+  // Project filter: exact repo name match, so a repo includes its worktree sessions
   if (project) {
-    filtered = filtered.filter((s) => s.projectName === project)
+    filtered = filtered.filter((s) => s.repoName === project)
   }
 
   // Sort after filtering

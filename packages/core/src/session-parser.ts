@@ -21,6 +21,7 @@ import type {
 import { parseContextSnapshotWithSource, countPatchLines, estimateEditLines } from './usage-extract'
 import type { ParsedSnapshot } from './usage-extract'
 import { formatTokenCount } from './format'
+import { createAvailabilityCollector } from './inventory'
 
 /** File access injected by the host (Node fs in the web app, the mod runtime's API in the plugin). */
 export interface SessionIO {
@@ -143,6 +144,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
   const modelsSet = new Set<string>()
   let contextModelName = 'unknown'
   let branch: string | null = null
+  let cwd: string | undefined
   // One record per distinct API request, shared by the main and all subagent transcripts
   const requestMap: RequestMap = new Map()
 
@@ -187,6 +189,10 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
   const lines = createLineTally()
   let lineNo = 0
 
+  // Inventory: what the session offered the model, and slash commands typed in it
+  const availability = createAvailabilityCollector()
+  const typedCommands: { name: string; timestamp: string }[] = []
+
   function push(line: string): void {
     lineNo++
     if (opts.isInteractive === undefined) {
@@ -200,6 +206,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
     if (!msg || msg.type === 'file-history-snapshot') return
 
     if (msg.gitBranch && !branch) branch = msg.gitBranch
+    if (msg.cwd && !cwd) cwd = msg.cwd
 
     for (const n of parseTaskNotifications(msg)) {
       for (const key of [n.toolUseId, n.taskId]) {
@@ -211,6 +218,9 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
 
     const originSessionId = foreignSessionId(msg, sessionId)
     if (originSessionId) lastForeignSessionId = originSessionId
+    availability.push(msg)
+    const typed = originSessionId ? null : typedCommandName(msg)
+    if (typed) typedCommands.push({ name: typed, timestamp: msg.timestamp ?? '' })
     if (msg.type === 'cost-state') {
       const key = msg.startTime ?? 'unknown'
       if (originSessionId) {
@@ -652,6 +662,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
       derivedFrom ??
       (lastForeignSessionId ? { sessionId: lastForeignSessionId, via: 'history' } : undefined)
     const claudeCodeCost = buildClaudeCodeCost([...ownCostStates.values()], foreignStartTimes)
+    const sessionAvailability = availability.snapshot()
 
     // Build context window data
     const contextWindow = withReportedContext(
@@ -665,6 +676,7 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
       projectPath: opts.projectPath,
       projectName: opts.projectName,
       branch,
+      ...(cwd ? { cwd } : {}),
       isInteractive: opts.isInteractive ?? detectInteractive([...headLines, ...tailLines]),
       turns: [...turns],
       totalTokens,
@@ -689,6 +701,8 @@ export function createSessionAccumulator(opts: SessionAccumulatorOptions): Sessi
           ...(outLines.estimated && { estimated: true }),
         },
       }),
+      ...(sessionAvailability && { availability: sessionAvailability }),
+      ...(typedCommands.length > 0 && { typedCommands: typedCommands.map((c) => ({ ...c })) }),
     }
   }
 
@@ -798,6 +812,25 @@ function contextCommandText(msg: RawJsonlMessage): string | null {
     if (typeof content === 'string' && content.includes('<local-command-stdout>')) text = content
   }
   return typeof text === 'string' && text.includes('## Context Usage') ? text : null
+}
+
+const TYPED_COMMAND_RE = /<command-name>\/([^<]+)<\/command-name>/
+
+/** Name (without '/') of a slash command typed in a user record: string content or a text block. */
+function typedCommandName(msg: RawJsonlMessage): string | null {
+  if (msg.type !== 'user') return null
+  const content: unknown = msg.message?.content
+  const texts =
+    typeof content === 'string'
+      ? [content]
+      : Array.isArray(content)
+        ? content.flatMap((b: { type?: string; text?: unknown }) => (b?.type === 'text' && typeof b.text === 'string' ? [b.text] : []))
+        : []
+  for (const t of texts) {
+    const name = TYPED_COMMAND_RE.exec(t)?.[1]?.trim()
+    if (name) return name
+  }
+  return null
 }
 
 /** Attaches the /context snapshot; builds a minimal window from it when no assistant usage exists. */

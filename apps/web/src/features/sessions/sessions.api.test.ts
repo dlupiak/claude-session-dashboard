@@ -9,6 +9,10 @@ describe('paginateAndFilterSessions', () => {
     sessionId: `session-${Math.random()}`,
     projectPath: '/path/to/project',
     projectName: 'test-project',
+    repoPath: '/path/to/project',
+    // a plain checkout: repo name = project name unless overridden
+    repoName: overrides.projectName ?? 'test-project',
+    worktree: null,
     branch: 'main',
     cwd: '/path/to/project',
     startedAt: '2026-01-01T10:00:00Z',
@@ -240,6 +244,32 @@ describe('paginateAndFilterSessions', () => {
 
       expect(result.sessions).toHaveLength(3)
       expect(result.totalCount).toBe(3)
+    })
+  })
+
+  describe('worktrees', () => {
+    const input = { page: 1, pageSize: 10, search: '', status: 'all' as const, project: '', sort: 'lastActive' as const, sortDir: 'desc' as const }
+    const sessions = [
+      createMockSession({ sessionId: 'main', projectName: 'app', repoName: 'app' }),
+      createMockSession({ sessionId: 'wt', projectName: 'fix-x', repoName: 'app', worktree: 'fix-x' }),
+      createMockSession({ sessionId: 'other', projectName: 'other', repoName: 'other' }),
+    ]
+
+    it('lists repos, not worktrees, in the project dropdown', async () => {
+      expect((await paginateAndFilterSessions(sessions, input)).projects).toEqual(['app', 'other'])
+    })
+
+    it('filtering by a repo includes its worktree sessions', async () => {
+      const result = await paginateAndFilterSessions(sessions, { ...input, project: 'app' })
+      expect(result.sessions.map((s) => s.sessionId).sort()).toEqual(['main', 'wt'])
+    })
+
+    it('search matches the worktree name', async () => {
+      const result = await paginateAndFilterSessions(
+        [createMockSession({ sessionId: 'wt', projectName: 'p', repoName: 'app', worktree: 'Fix-Login', cwd: null }), sessions[2]],
+        { ...input, search: 'fix-login' },
+      )
+      expect(result.sessions.map((s) => s.sessionId)).toEqual(['wt'])
     })
   })
 
