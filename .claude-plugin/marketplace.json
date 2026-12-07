@@ -1,0 +1,12 @@
+{
+  "name": "claude-session-dashboard",
+  "owner": { "name": "Dmytro Lupiak" },
+  "description": "Session timeline and stats panes for Claude Code",
+  "plugins": [
+    {
+      "name": "session-dashboard",
+      "source": "./",
+      "description": "Session timeline and stats panes inside Claude Code (read-only, local-only)"
+    }
+  ]
+}

@@ -18,3 +18,7 @@ docs/marketing/
 docs/designs/
 docs/plans/
 scripts/
+
+# Written by Claude Code when it loads the mod
+.claude-plugin/types/
+/tsconfig.json

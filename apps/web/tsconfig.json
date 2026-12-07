@@ -13,10 +13,11 @@
     "noEmit": true,
     "lib": ["DOM", "DOM.Iterable", "ES2022"],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@core/*": ["../../packages/core/src/*"]
     },
     "types": ["node", "vite/client", "vitest/globals"]
   },
-  "include": ["src"],
+  "include": ["src", "../../packages/core"],
   "exclude": ["node_modules", ".output", "src/lib/parsers/__tests__/fuzz.ts"]
 }
