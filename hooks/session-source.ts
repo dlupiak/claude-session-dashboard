@@ -314,23 +314,44 @@ export interface SessionChoice {
   mtimeMs: number
 }
 
-/** The most recently modified transcripts in `projectDir`, newest first. */
+// `<repo>/.claude/worktrees/<name>` encodes to `<repo-dir>--claude-worktrees-<name>` (DECISIONS #23).
+const WORKTREE_DIR = '--claude-worktrees-'
+
+/** `projectDir` plus every project dir of the same repo: the main checkout and its worktrees. */
+async function repoProjectDirs(io: Pick<Io, 'fs'>, projectDir: string): Promise<string[]> {
+  const root = dirname(projectDir)
+  const name = basename(projectDir)
+  const at = name.indexOf(WORKTREE_DIR)
+  const repo = at < 0 ? name : name.slice(0, at)
+  const siblings = (await io.fs.list(root).catch(() => []))
+    .filter((e) => e.kind !== 'file' && (e.name === repo || e.name.startsWith(repo + WORKTREE_DIR)))
+    .map((e) => `${root}/${e.name}`)
+  return [...new Set([projectDir, ...siblings])]
+}
+
+/** The most recently modified transcripts of `projectDir`'s repo (worktrees included), newest first. */
 export async function listProjectSessions(
   io: Pick<Io, 'fs'>,
   projectDir: string,
   limit = 10,
 ): Promise<SessionChoice[]> {
-  const entries = await io.fs.list(projectDir).catch(() => [])
-  return entries
-    .filter((e) => e.kind === 'file' && e.name.endsWith('.jsonl'))
+  const dirs = await repoProjectDirs(io, projectDir)
+  const perDir = await Promise.all(
+    dirs.map(async (dir) =>
+      (await io.fs.list(dir).catch(() => []))
+        .filter((e) => e.kind === 'file' && e.name.endsWith('.jsonl'))
+        .map((e) => ({ path: `${dir}/${e.name}`, id: sessionIdOf(e.name), mtimeMs: e.mtimeMs })),
+    ),
+  )
+  return perDir
+    .flat()
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, limit)
-    .map((e) => ({ path: `${projectDir}/${e.name}`, id: sessionIdOf(e.name), mtimeMs: e.mtimeMs }))
 }
 
 export type Resolved = { path: string } | { error: string }
 
-/** `''` = current session, `last` = newest other session of this project, else a session id. */
+/** `''` = current session, `last` = newest other session of this repo (worktrees included), else a session id. */
 export async function resolveSession(io: Io, arg: string): Promise<Resolved> {
   const current = (await io.session.info()).transcriptPath
   const wanted = arg.trim()

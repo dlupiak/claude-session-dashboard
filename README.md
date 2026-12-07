@@ -76,7 +76,7 @@ The repo also ships a Claude Code mod that shows the current session inside Clau
 | `/session-stats [session-id\|last]` | Context fill (input / output / cache read / cache write), estimated cost so far, model mix and top tools. |
 | `/inventory [session-id\|last]` | Skills, subagents and MCP servers used in the session and available to it, with the scope each comes from. |
 
-With no argument the commands show the current session and update live as it grows; `last` is the most recent other session in the same project. All are user commands only: the mod registers no tool Claude can call.
+With no argument the commands show the current session and update live as it grows; `last` is the most recent other session in the same repo, including its git worktrees. All are user commands only: the mod registers no tool Claude can call.
 
 The desktop app and VS Code draw the timeline as an SVG chart; the terminal draws block-character bars and a table. Pricing and subscription tier come from `~/.claude-dashboard/settings.json`, the same file the web dashboard's Settings page writes.
 
