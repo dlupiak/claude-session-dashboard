@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { ActiveSessionsBadge } from '@/features/sessions/ActiveSessionsBadge'
 import { appInfoQuery } from '@/features/settings/app-info.queries'
+import { usePrivacy } from '@/features/privacy/PrivacyContext'
 
 const NAV_ITEMS = [
   {
@@ -66,6 +67,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const matches = useMatches()
   const currentPath = matches[matches.length - 1]?.pathname ?? ''
   const { data: appInfo } = useQuery(appInfoQuery)
+  const { anonymizePath } = usePrivacy()
 
   return (
     <div className="flex min-h-screen">
@@ -143,9 +145,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           {appInfo && (
             <p
               className="mt-1.5 truncate text-[10px] text-gray-500"
-              title={`v${appInfo.version} · ${appInfo.appPath}`}
+              title={`v${appInfo.version} · ${anonymizePath(appInfo.appPath)}`}
             >
-              v{appInfo.version} · {appInfo.appPath}
+              v{appInfo.version} · {anonymizePath(appInfo.appPath)}
             </p>
           )}
         </div>
